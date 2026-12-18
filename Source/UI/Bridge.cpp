@@ -6,15 +6,17 @@ namespace divisi
 {
 namespace
 {
-std::vector<std::byte> toResource (const void* data, size_t size)
+juce::WebBrowserComponent::Resource makeResource (const void* data, size_t size, const juce::String& mime)
 {
-    std::vector<std::byte> result (size);
-    std::memcpy (result.data(), data, size);
-    return result;
+    juce::WebBrowserComponent::Resource resource;
+    resource.data.resize (size);
+    std::memcpy (resource.data.data(), data, size);
+    resource.mimeType = mime;
+    return resource;
 }
 
 /** The page stays byte-identical on disk; only a script tag is added when it is served,
-    so the WebView can talk to the engine without changing a single pixel. */
+    so the WebView can reach the engine without changing a single pixel. */
 juce::String pageWithBridge()
 {
     auto html = juce::String::fromUTF8 (BinaryData::divisi_ui_html, BinaryData::divisi_ui_htmlSize);
@@ -32,22 +34,23 @@ juce::WebBrowserComponent::Options buildOptions (Bridge* self)
 {
     using Options = juce::WebBrowserComponent::Options;
 
-    Options options;
-    options.withBackend (Options::Backend::webview2);
-    options.withNativeIntegrationEnabled();
-    options.withEventListener (juce::Identifier ("divisi"), [self] (const juce::var& value)
-    {
-        self->handleEvent (value);
-    });
-    options.withResourceProvider ([self] (const juce::String& url)
-    {
-        return self->resource (url);
-    });
+    auto options = Options {}
+        .withBackend (Options::Backend::webview2)
+        .withNativeIntegrationEnabled()
+        .withEventListener (juce::Identifier ("divisi"), [self] (const juce::var& value)
+        {
+            self->handleEvent (value);
+        })
+        .withResourceProvider ([self] (const juce::String& url)
+        {
+            return self->resource (url);
+        });
 
    #if JUCE_WINDOWS
-    options.withWinWebView2Options (Options::WinWebView2 {}.withUserDataFolder (
-        juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-            .getChildFile ("Divisi/WebView2")));
+    options = options.withWinWebView2Options (
+        Options::WinWebView2 {}.withUserDataFolder (
+            juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                .getChildFile ("Divisi/WebView2")));
    #endif
 
     return options;
@@ -98,11 +101,12 @@ std::optional<juce::WebBrowserComponent::Resource> Bridge::resource (const juce:
     {
         static const auto page = pageWithBridge();
         const auto utf8 = page.toRawUTF8();
-        return toResource (utf8, std::strlen (utf8));
+        return makeResource (utf8, std::strlen (utf8), "text/html; charset=utf-8");
     }
 
     if (url == "/bridge.js")
-        return toResource (BinaryData::bridge_js, (size_t) BinaryData::bridge_jsSize);
+        return makeResource (BinaryData::bridge_js, (size_t) BinaryData::bridge_jsSize,
+                             "text/javascript; charset=utf-8");
 
     return std::nullopt;
 }

@@ -14,7 +14,7 @@ FetchContent_MakeAvailable(JUCE)
 
 # The interface is the exact page served by the Cloudflare worker. CI decodes it into assets/.
 if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/divisi_ui.html")
-    message(FATAL_ERROR "assets/divisi_ui.html missing: run the Fetch interface step (see README).")
+    message(FATAL_ERROR "assets/divisi_ui.html missing: run scripts/fetch-ui.ps1 first.")
 endif()
 
 juce_add_binary_data(DivisiAssets SOURCES
@@ -27,7 +27,7 @@ juce_add_gui_app(Divisi
     BUNDLE_ID "be.meridien.divisi"
     VERSION ${PROJECT_VERSION}
     NEEDS_CURL FALSE
-    NEEDS_WEB_BROWSER TRUE)
+    NEEDS_WEBVIEW2 TRUE)
 
 target_sources(Divisi PRIVATE
     Source/Main.cpp
@@ -36,14 +36,14 @@ target_sources(Divisi PRIVATE
 
 target_compile_definitions(Divisi PRIVATE
     JUCE_WEB_BROWSER=1
+    JUCE_USE_WIN_WEBVIEW2=1
     JUCE_USE_CURL=0
     JUCE_PLUGINHOST_VST3=1
     JUCE_PLUGINHOST_VST=0
     JUCE_PLUGINHOST_AU=0
     JUCE_MODAL_LOOPS_PERMITTED=1
     JUCE_DISPLAY_SPLASH_SCREEN=0
-    JUCE_REPORT_APP_USAGE=0
-    JUCE_STRICT_REFCOUNTEDPOINTER=1)
+    JUCE_REPORT_APP_USAGE=0)
 
 target_link_libraries(Divisi PRIVATE
     juce::juce_audio_utils
