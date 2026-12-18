@@ -22,13 +22,27 @@ jobs:
           [IO.File]::WriteAllBytes("$PWD/assets/divisi_ui.html", $bytes)
           Write-Host ("Interface: " + $bytes.Length + " bytes")
 
+      - name: WebView2 SDK
+        shell: pwsh
+        run: |
+          $versions = (Invoke-RestMethod "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/index.json").versions
+          $ver = $versions[-1]
+          Write-Host "WebView2 $ver"
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$ver/microsoft.web.webview2.$ver.nupkg" -OutFile wv2.zip
+          Expand-Archive wv2.zip -DestinationPath wv2 -Force
+          "WV2=$($PWD.Path)/wv2/build/native" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Toolchain
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
 
       - name: Configure
-        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+        shell: pwsh
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release `
+            -DWebView2_include_dir="$env:WV2/include" `
+            -DWebView2_library="$env:WV2/x64/WebView2LoaderStatic.lib"
 
       - name: Build
         run: cmake --build build --parallel 4
