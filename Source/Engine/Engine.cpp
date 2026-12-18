@@ -189,7 +189,7 @@ void Engine::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessag
     else if (message.isNoteOff())
         keyboard.noteOff (message.getChannel(), message.getNoteNumber(), 0.0f);
     else if (message.isAllNotesOff() || message.isAllSoundOff())
-        keyboard.allNotesOff (message.getChannel(), false);
+        keyboard.allNotesOff (message.getChannel());
 }
 
 void Engine::scanPlugins (std::function<void (juce::String)> onDone)
@@ -222,57 +222,30 @@ void Engine::loadPlugin (int trackIndex, const juce::PluginDescription& descript
     if (! juce::isPositiveAndBelow (trackIndex, (int) tracks.size()))
         return;
 
-    struct Loader
+    juce::String error;
+    auto instance = formats.createPluginInstance (description, currentSampleRate, currentBlockSize, error);
+
+    if (instance == nullptr)
     {
-        std::unique_ptr<juce::AudioPluginInstance> instance;
-        juce::String error;
-        bool finished = false;
-    };
-
-    auto loader = std::make_shared<Loader>();
-
-    formats.createPluginInstance (description, currentSampleRate, currentBlockSize,
-                                  [loader] (std::unique_ptr<juce::AudioPluginInstance> instance,
-                                            const juce::String& error)
-                                  {
-                                      loader->instance = std::move (instance);
-                                      loader->error = error;
-                                      loader->finished = true;
-                                  });
-
-    auto poll = std::make_shared<std::function<void()>>();
-    *poll = [this, trackIndex, loader, onDone, poll]
-    {
-        if (! loader->finished)
-        {
-            juce::Timer::callAfterDelay (150, [poll] { (*poll)(); });
-            return;
-        }
-
-        if (loader->instance == nullptr)
-        {
-            if (onDone != nullptr)
-                onDone ("Impossible de charger : " + loader->error);
-
-            return;
-        }
-
-        auto& track = *tracks[(size_t) trackIndex];
-        track.plugin = std::move (loader->instance);
-        track.description = description;
-        track.plugin->setPlayConfigDetails (0, 2, currentSampleRate, currentBlockSize);
-        track.plugin->prepareToPlay (currentSampleRate, currentBlockSize);
-        track.buffer.setSize (2, juce::jmax (32, currentBlockSize), false, true, true);
-
-        selectedTrack = trackIndex;
-
         if (onDone != nullptr)
-            onDone (description.name + " chargé sur " + track.name);
+            onDone ("Impossible de charger : " + error);
 
-        openPluginEditor (trackIndex);
-    };
+        return;
+    }
 
-    (*poll)();
+    auto& track = *tracks[(size_t) trackIndex];
+    track.plugin = std::move (instance);
+    track.description = description;
+    track.plugin->setPlayConfigDetails (0, 2, currentSampleRate, currentBlockSize);
+    track.plugin->prepareToPlay (currentSampleRate, currentBlockSize);
+    track.buffer.setSize (2, juce::jmax (32, currentBlockSize), false, true, true);
+
+    selectedTrack = trackIndex;
+
+    if (onDone != nullptr)
+        onDone (description.name + " chargé sur " + track.name);
+
+    openPluginEditor (trackIndex);
 }
 
 void Engine::unloadPlugin (int trackIndex)
@@ -334,7 +307,7 @@ juce::var Engine::toVar() const
             if (auto xml = t->description.createXml())
                 item->setProperty ("plugin", xml->toString (juce::XmlElement::TextFormat().singleLine()));
 
-            item->setProperty ("state", state.toBase64Encoding());
+            item->setProperty ("state", juce::Base64::convertToBase64 (state));
         }
 
         trackArray.add (juce::var (item.release()));
@@ -381,7 +354,6 @@ void Engine::fromVar (const juce::var& data)
                 description.loadFromXml (*element);
 
             const auto state = item->getProperty ("state").toString();
-
             engineLoadPluginWithState (i, description, state);
         }
     }
@@ -392,15 +364,13 @@ void Engine::engineLoadPluginWithState (int trackIndex, const juce::PluginDescri
 {
     loadPlugin (trackIndex, description, [this, trackIndex, state] (juce::String)
     {
-        if (state.isEmpty())
-            return;
-
         auto& track = *tracks[(size_t) trackIndex];
 
-        if (track.plugin == nullptr)
+        if (state.isEmpty() || track.plugin == nullptr)
             return;
 
-        const auto memory = juce::Base64::convertFromBase64 (state);
+        juce::MemoryBlock memory;
+        juce::Base64::convertFromBase64 (state, memory);
 
         if (memory.getSize() > 0)
             track.plugin->setStateInformation (memory.getData(), (int) memory.getSize());
