@@ -4,6 +4,11 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
 
+#if JUCE_WINDOWS
+ #include <windows.h>
+ #include <shellapi.h>
+#endif
+
 namespace divisi
 {
 struct BankInstrument
