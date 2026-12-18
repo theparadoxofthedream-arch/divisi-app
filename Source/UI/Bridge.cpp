@@ -1,0 +1,334 @@
+#include "Bridge.h"
+
+#include "BinaryData.h"
+
+namespace divisi
+{
+namespace
+{
+std::vector<std::byte> makeResource (const char* data, int size)
+{
+    std::vector<std::byte> result ((size_t) size);
+    std::memcpy (result.data(), data, (size_t) size);
+    return result;
+}
+
+juce::WebBrowserComponent::Options buildOptions (Bridge* self)
+{
+    using Options = juce::WebBrowserComponent::Options;
+
+    Options options;
+    options.withBackend (Options::Backend::webview2);
+    options.withNativeIntegrationEnabled();
+    options.withEventListener (juce::Identifier ("divisi"), [self] (const juce::var& value)
+    {
+        self->handleEvent (value);
+    });
+    options.withResourceProvider ([self] (const juce::String& url)
+    {
+        return self->resource (url);
+    });
+
+   #if JUCE_WINDOWS
+    options.withWinWebView2Options (Options::WinWebView2 {}.withUserDataFolder (
+        juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+            .getChildFile ("Divisi/WebView2")));
+   #endif
+
+    return options;
+}
+}
+
+Bridge::Bridge (Engine& e)
+    : engine (e), web (buildOptions (this))
+{
+    addAndMakeVisible (web);
+    setWantsKeyboardFocus (true);
+
+    web.goToURL (juce::WebBrowserComponent::getResourceProviderRoot());
+
+    startTimerHz (12);
+
+    engine.scanPlugins ([this] (juce::String message) { toast (message); });
+}
+
+Bridge::~Bridge()
+{
+    stopTimer();
+}
+
+void Bridge::paint (juce::Graphics& g)
+{
+    g.fillAll (juce::Colour (0xff001942));
+}
+
+void Bridge::resized()
+{
+    web.setBounds (getLocalBounds());
+}
+
+bool Bridge::keyPressed (const juce::KeyPress& key)
+{
+    if (key == juce::KeyPress (',', juce::ModifierKeys::ctrlModifier, 0))
+    {
+        showAudioSettings();
+        return true;
+    }
+
+    return false;
+}
+
+std::optional<juce::WebBrowserComponent::Resource> Bridge::resource (const juce::String& url)
+{
+    if (url.isEmpty() || url == "/" || url == "/index.html")
+        return makeResource (BinaryData::divisi_ui_html, BinaryData::divisi_ui_htmlSize);
+
+    if (url == "/bridge.js")
+        return makeResource (BinaryData::bridge_js, BinaryData::bridge_jsSize);
+
+    return std::nullopt;
+}
+
+void Bridge::timerCallback()
+{
+    pushState();
+}
+
+void Bridge::pushState()
+{
+    auto* state = new juce::DynamicObject();
+    state->setProperty ("playing", engine.isPlaying());
+    state->setProperty ("ticks", engine.getBeats() * 4.0);
+    state->setProperty ("bpm", engine.getTempo());
+    state->setProperty ("selected", engine.selectedTrack);
+
+    juce::Array<juce::var> trackArray;
+
+    for (auto& track : engine.tracks)
+    {
+        auto* item = new juce::DynamicObject();
+        item->setProperty ("name", track->name);
+        item->setProperty ("level", (double) track->level.load());
+        item->setProperty ("mute", track->mute.load());
+        item->setProperty ("plugin", track->hasPlugin() ? track->plugin->getName() : juce::String());
+        trackArray.add (juce::var (item));
+    }
+
+    state->setProperty ("tracks", trackArray);
+
+    auto json = juce::JSON::toString (juce::var (state), true);
+    web.evaluateJavascript ("window.__divisiOnState && window.__divisiOnState(" + json + ");", nullptr);
+}
+
+void Bridge::toast (const juce::String& message)
+{
+    web.evaluateJavascript ("window.__divisiToast && window.__divisiToast("
+                                + juce::JSON::toString (juce::var (message)) + ");",
+                            nullptr);
+}
+
+void Bridge::handleEvent (const juce::var& value)
+{
+    auto* object = value.getDynamicObject();
+    if (object == nullptr)
+        return;
+
+    const auto command = object->getProperty ("cmd").toString();
+    const auto index = (int) object->getProperty ("index");
+
+    if (command == "ready" || command == "state")
+    {
+        pushState();
+    }
+    else if (command == "play")
+    {
+        engine.togglePlayback();
+        pushState();
+    }
+    else if (command == "stop")
+    {
+        engine.stopPlayback();
+        pushState();
+    }
+    else if (command == "rewind")
+    {
+        engine.rewind();
+        pushState();
+    }
+    else if (command == "tempo")
+    {
+        engine.setTempo ((double) object->getProperty ("value"));
+    }
+    else if (command == "select")
+    {
+        engine.selectedTrack = juce::jlimit (0, (int) engine.tracks.size() - 1, index);
+    }
+    else if (command == "menu")
+    {
+        showTrackMenu (juce::jlimit (0, (int) engine.tracks.size() - 1, index));
+    }
+    else if (command == "scan")
+    {
+        engine.scanPlugins ([this] (juce::String message) { toast (message); });
+    }
+    else if (command == "settings")
+    {
+        showAudioSettings();
+    }
+    else if (command == "save")
+    {
+        saveProject (false);
+    }
+    else if (command == "saveAs")
+    {
+        saveProject (true);
+    }
+    else if (command == "open")
+    {
+        openProject();
+    }
+    else if (command == "note")
+    {
+        const int note = (int) object->getProperty ("note");
+        const bool on = (bool) object->getProperty ("on");
+
+        if (on) engine.keyboard.noteOn (1, note, 0.8f);
+        else    engine.keyboard.noteOff (1, note, 0.0f);
+    }
+}
+
+void Bridge::showTrackMenu (int trackIndex)
+{
+    juce::PopupMenu menu;
+    juce::PopupMenu instruments;
+
+    menuPlugins.clear();
+
+    for (auto& description : engine.knownPlugins.getTypes())
+    {
+        if (! description.isInstrument)
+            continue;
+
+        menuPlugins.push_back (description);
+        instruments.addItem ((int) menuPlugins.size(),
+                             description.manufacturerName + " — " + description.name);
+    }
+
+    if (instruments.getNumItems() == 0)
+        instruments.addItem (-1, "Aucun VST3 détecté", false, false);
+
+    menu.addSectionHeader (engine.tracks[(size_t) trackIndex]->name);
+    menu.addSubMenu ("Instrument (VST3)", instruments);
+    menu.addItem (900, "Ouvrir l'interface de l'instrument",
+                  engine.tracks[(size_t) trackIndex]->hasPlugin());
+    menu.addItem (901, "Retirer l'instrument",
+                  engine.tracks[(size_t) trackIndex]->hasPlugin());
+    menu.addSeparator();
+    menu.addItem (910, "Réanalyser les VST3");
+    menu.addItem (911, "Réglages audio…");
+
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&web)
+                                                  .withParentComponent (this),
+                        [this, trackIndex] (int result)
+                        {
+                            if (result == 0)
+                                return;
+
+                            if (result >= 1 && result <= (int) menuPlugins.size())
+                            {
+                                const auto description = menuPlugins[(size_t) (result - 1)];
+
+                                engine.loadPlugin (trackIndex, description, [this] (juce::String message)
+                                {
+                                    toast (message);
+                                    pushState();
+                                });
+                            }
+                            else if (result == 900)
+                            {
+                                engine.openPluginEditor (trackIndex);
+                            }
+                            else if (result == 901)
+                            {
+                                engine.unloadPlugin (trackIndex);
+                                pushState();
+                            }
+                            else if (result == 910)
+                            {
+                                engine.scanPlugins ([this] (juce::String message) { toast (message); });
+                            }
+                            else if (result == 911)
+                            {
+                                showAudioSettings();
+                            }
+                        });
+}
+
+void Bridge::showAudioSettings()
+{
+    auto selector = std::make_unique<juce::AudioDeviceSelectorComponent> (engine.getDeviceManager(),
+                                                                          0, 2, 2, 2,
+                                                                          true, true, true, false);
+    selector->setSize (520, 420);
+
+    juce::DialogWindow::LaunchOptions options;
+    options.content.setOwned (selector.release());
+    options.dialogTitle = "Réglages audio";
+    options.dialogBackgroundColour = juce::Colour (0xff001942);
+    options.escapeKeyTriggersCloseButton = true;
+    options.useNativeTitleBar = true;
+    options.resizable = true;
+    options.componentToCentreAround = this;
+    options.launchAsync();
+}
+
+void Bridge::saveProject (bool saveAs)
+{
+    if (! saveAs && currentProject != juce::File())
+    {
+        currentProject.replaceWithText (juce::JSON::toString (engine.toVar(), true));
+        toast ("Projet enregistré");
+        return;
+    }
+
+    auto start = currentProject != juce::File()
+                    ? currentProject
+                    : juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
+                          .getChildFile ("Projet.divisi");
+
+    chooser = std::make_unique<juce::FileChooser> ("Enregistrer le projet", start, "*.divisi");
+    chooser->launchAsync (juce::FileBrowserComponent::saveMode
+                              | juce::FileBrowserComponent::canSelectFiles
+                              | juce::FileBrowserComponent::warnAboutOverwriting,
+                          [this] (const juce::FileChooser& fc)
+                          {
+                              auto file = fc.getResult();
+                              if (file == juce::File())
+                                  return;
+
+                              currentProject = file.withFileExtension (".divisi");
+                              currentProject.replaceWithText (juce::JSON::toString (engine.toVar(), true));
+                              toast ("Projet enregistré");
+                          });
+}
+
+void Bridge::openProject()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Ouvrir le projet",
+                                                   juce::File::getSpecialLocation (juce::File::userDocumentsDirectory),
+                                                   "*.divisi");
+    chooser->launchAsync (juce::FileBrowserComponent::openMode
+                              | juce::FileBrowserComponent::canSelectFiles,
+                          [this] (const juce::FileChooser& fc)
+                          {
+                              auto file = fc.getResult();
+                              if (! file.existsAsFile())
+                                  return;
+
+                              currentProject = file;
+                              engine.fromVar (juce::JSON::parse (file.loadFileAsString()));
+                              pushState();
+                              toast ("Projet ouvert");
+                          });
+}
+}

