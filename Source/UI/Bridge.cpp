@@ -6,11 +6,26 @@ namespace divisi
 {
 namespace
 {
-std::vector<std::byte> makeResource (const char* data, int size)
+std::vector<std::byte> toResource (const void* data, size_t size)
 {
-    std::vector<std::byte> result ((size_t) size);
-    std::memcpy (result.data(), data, (size_t) size);
+    std::vector<std::byte> result (size);
+    std::memcpy (result.data(), data, size);
     return result;
+}
+
+/** The page stays byte-identical on disk; only a script tag is added when it is served,
+    so the WebView can talk to the engine without changing a single pixel. */
+juce::String pageWithBridge()
+{
+    auto html = juce::String::fromUTF8 (BinaryData::divisi_ui_html, BinaryData::divisi_ui_htmlSize);
+    const juce::String tag ("<script src=\"/bridge.js\"></script>");
+
+    if (html.containsIgnoreCase ("</body>"))
+        html = html.replace ("</body>", tag + "</body>");
+    else
+        html += tag;
+
+    return html;
 }
 
 juce::WebBrowserComponent::Options buildOptions (Bridge* self)
@@ -46,7 +61,6 @@ Bridge::Bridge (Engine& e)
     setWantsKeyboardFocus (true);
 
     web.goToURL (juce::WebBrowserComponent::getResourceProviderRoot());
-
     startTimerHz (12);
 
     engine.scanPlugins ([this] (juce::String message) { toast (message); });
@@ -81,10 +95,14 @@ bool Bridge::keyPressed (const juce::KeyPress& key)
 std::optional<juce::WebBrowserComponent::Resource> Bridge::resource (const juce::String& url)
 {
     if (url.isEmpty() || url == "/" || url == "/index.html")
-        return makeResource (BinaryData::divisi_ui_html, BinaryData::divisi_ui_htmlSize);
+    {
+        static const auto page = pageWithBridge();
+        const auto utf8 = page.toRawUTF8();
+        return toResource (utf8, std::strlen (utf8));
+    }
 
     if (url == "/bridge.js")
-        return makeResource (BinaryData::bridge_js, BinaryData::bridge_jsSize);
+        return toResource (BinaryData::bridge_js, (size_t) BinaryData::bridge_jsSize);
 
     return std::nullopt;
 }
@@ -215,7 +233,7 @@ void Bridge::showTrackMenu (int trackIndex)
     }
 
     if (instruments.getNumItems() == 0)
-        instruments.addItem (-1, "Aucun VST3 détecté", false, false);
+        instruments.addItem (-1, "Aucun VST3 détecté — réanalyser", false, false);
 
     menu.addSectionHeader (engine.tracks[(size_t) trackIndex]->name);
     menu.addSubMenu ("Instrument (VST3)", instruments);
@@ -228,7 +246,7 @@ void Bridge::showTrackMenu (int trackIndex)
     menu.addItem (911, "Réglages audio…");
 
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&web)
-                                                  .withParentComponent (this),
+                                                    .withParentComponent (this),
                         [this, trackIndex] (int result)
                         {
                             if (result == 0)
