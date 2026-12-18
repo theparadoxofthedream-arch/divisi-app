@@ -144,6 +144,7 @@ private:
     std::vector<std::unique_ptr<juce::Component>> insertWindows;
 
     void resetDefaultTracks();
+    void preparePlugins();
     void engineLoadPluginWithState (int trackIndex, const juce::PluginDescription&, const juce::String& state);
     void postDropToPluginWindow (const juce::String& path);
 

@@ -311,6 +311,7 @@ void Bridge::showTrackMenu (int trackIndex)
     juce::PopupMenu instruments;
 
     menuPlugins.clear();
+    menuEffects.clear();
 
     for (auto& description : engine.knownPlugins.getTypes())
     {
