@@ -30,6 +30,7 @@ private:
     std::vector<juce::PluginDescription> menuPlugins;
 
     void pushState();
+    void pushBanks();
     void toast (const juce::String&);
     void showTrackMenu (int trackIndex);
     void showAudioSettings();

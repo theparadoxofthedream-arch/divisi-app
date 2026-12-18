@@ -6,6 +6,27 @@
 
 namespace divisi
 {
+struct BankInstrument
+{
+    juce::String name;
+    juce::String path;
+    juce::String size;
+    juce::String articulations;
+    juce::String mics;
+    bool loaded = false;
+};
+
+struct BankLibrary
+{
+    juce::String maker;
+    juce::String name;
+    juce::String engine;
+    juce::String size;
+    juce::String path;
+    bool ok = false;
+    std::vector<BankInstrument> instruments;
+};
+
 struct Track
 {
     Track (int indexIn, juce::String nameIn, juce::Colour colourIn);
@@ -20,6 +41,7 @@ struct Track
     juce::PluginDescription description;
     juce::MemoryBlock pluginState;
     juce::AudioBuffer<float> buffer;
+    juce::String loadedBank;
 
     bool hasPlugin() const { return plugin != nullptr; }
     void storePluginState();
@@ -58,6 +80,12 @@ public:
     void unloadPlugin (int trackIndex);
     void openPluginEditor (int trackIndex);
 
+    /** Bibliothèques Kontakt lues dans le registre Windows, avec les .nki trouvés sur disque. */
+    std::vector<BankLibrary> banks;
+    std::function<void()> onBanksChanged;
+    void scanBanks();
+    bool loadBankInstrument (int trackIndex, const juce::String& nkiPath, juce::String& message);
+
     juce::var toVar() const;
     void fromVar (const juce::var&);
 
@@ -73,6 +101,7 @@ private:
     void resetDefaultTracks();
     void preparePlugins();
     void engineLoadPluginWithState (int trackIndex, const juce::PluginDescription&, const juce::String& state);
+    void postDropToPluginWindow (const juce::String& path);
 
     void audioDeviceIOCallbackWithContext (const float* const*, int, float* const*, int, int,
                                            const juce::AudioIODeviceCallbackContext&) override;

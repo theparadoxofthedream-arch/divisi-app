@@ -66,12 +66,16 @@ Bridge::Bridge (Engine& e)
     web.goToURL (juce::WebBrowserComponent::getResourceProviderRoot());
     startTimerHz (12);
 
+    engine.onBanksChanged = [this] { pushBanks(); };
+
     engine.scanPlugins ([this] (juce::String message) { toast (message); });
+    engine.scanBanks();
 }
 
 Bridge::~Bridge()
 {
     stopTimer();
+    engine.onBanksChanged = nullptr;
 }
 
 void Bridge::paint (juce::Graphics& g)
@@ -123,6 +127,7 @@ void Bridge::pushState()
     state->setProperty ("ticks", engine.getBeats() * 4.0);
     state->setProperty ("bpm", engine.getTempo());
     state->setProperty ("selected", engine.selectedTrack);
+    state->setProperty ("banks", (int) engine.banks.size());
 
     juce::Array<juce::var> trackArray;
 
@@ -133,6 +138,7 @@ void Bridge::pushState()
         item->setProperty ("level", (double) track->level.load());
         item->setProperty ("mute", track->mute.load());
         item->setProperty ("plugin", track->hasPlugin() ? track->plugin->getName() : juce::String());
+        item->setProperty ("bank", track->loadedBank);
         trackArray.add (juce::var (item));
     }
 
@@ -140,6 +146,45 @@ void Bridge::pushState()
 
     auto json = juce::JSON::toString (juce::var (state), true);
     web.evaluateJavascript ("window.__divisiOnState && window.__divisiOnState(" + json + ");", nullptr);
+}
+
+void Bridge::pushBanks()
+{
+    auto* root = new juce::DynamicObject();
+    juce::Array<juce::var> libraries;
+
+    for (auto& library : engine.banks)
+    {
+        auto* item = new juce::DynamicObject();
+        item->setProperty ("ed", library.maker);
+        item->setProperty ("n", library.name);
+        item->setProperty ("eng", library.engine);
+        item->setProperty ("size", library.size);
+        item->setProperty ("path", library.path);
+        item->setProperty ("ok", library.ok);
+
+        juce::Array<juce::var> instruments;
+
+        for (auto& instrument : library.instruments)
+        {
+            auto* entry = new juce::DynamicObject();
+            entry->setProperty ("name", instrument.name);
+            entry->setProperty ("path", instrument.path);
+            entry->setProperty ("size", instrument.size);
+            entry->setProperty ("art", instrument.articulations);
+            entry->setProperty ("mics", instrument.mics);
+            entry->setProperty ("loaded", instrument.loaded);
+            instruments.add (juce::var (entry));
+        }
+
+        item->setProperty ("ins", instruments);
+        libraries.add (juce::var (item));
+    }
+
+    root->setProperty ("libraries", libraries);
+
+    auto json = juce::JSON::toString (juce::var (root), true);
+    web.evaluateJavascript ("window.__divisiBanks && window.__divisiBanks(" + json + ");", nullptr);
 }
 
 void Bridge::toast (const juce::String& message)
@@ -161,6 +206,7 @@ void Bridge::handleEvent (const juce::var& value)
     if (command == "ready" || command == "state")
     {
         pushState();
+        pushBanks();
     }
     else if (command == "play")
     {
@@ -196,6 +242,29 @@ void Bridge::handleEvent (const juce::var& value)
     else if (command == "settings")
     {
         showAudioSettings();
+    }
+    else if (command == "banks.scan")
+    {
+        engine.scanBanks();
+    }
+    else if (command == "bank.load")
+    {
+        const auto path = object->getProperty ("path").toString();
+        const auto track = juce::jlimit (0, (int) engine.tracks.size() - 1,
+                                         (int) object->getProperty ("track"));
+
+        juce::String message;
+        const bool ok = engine.loadBankInstrument (track, path, message);
+
+        web.evaluateJavascript ("window.__divisiBankResult && window.__divisiBankResult("
+                                    + juce::String (ok ? "true" : "false") + ","
+                                    + juce::JSON::toString (juce::var (message)) + ");",
+                                nullptr);
+
+        if (ok)
+            engine.scanBanks();
+
+        pushState();
     }
     else if (command == "save")
     {

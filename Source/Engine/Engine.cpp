@@ -1,5 +1,9 @@
 #include "Engine.h"
 
+#if JUCE_WINDOWS
+ #include <windows.h>
+#endif
+
 namespace divisi
 {
 namespace
@@ -20,6 +24,139 @@ juce::Colour colourFor (int i)
     return juce::Colour (0xffa5523f);
 }
 
+juce::String humanSize (juce::int64 bytes)
+{
+    if (bytes <= 0)
+        return "—";
+
+    const double go = 1024.0 * 1024.0 * 1024.0;
+    const double mo = 1024.0 * 1024.0;
+
+    if ((double) bytes >= go)
+        return juce::String ((double) bytes / go, 0) + " Go";
+
+    return juce::String ((double) bytes / mo, 0) + " Mo";
+}
+
+/** Adds the .nki / .nkm files found under a library folder, bounded so a huge
+    library cannot freeze the scan. */
+void collectInstrumentFiles (const juce::File& folder, std::vector<juce::File>& out, int& budget, int depth = 0)
+{
+    if (budget <= 0 || depth > 6 || ! folder.isDirectory())
+        return;
+
+    juce::Array<juce::File> files;
+    folder.findChildFiles (files, juce::File::findFiles, false, "*.nki;*.nkm");
+
+    for (auto& file : files)
+    {
+        if (budget-- <= 0)
+            return;
+
+        out.push_back (file);
+    }
+
+    juce::Array<juce::File> children;
+    folder.findChildFiles (children, juce::File::findDirectories, false);
+
+    for (auto& child : children)
+        collectInstrumentFiles (child, out, budget, depth + 1);
+}
+
+juce::int64 folderSize (const juce::File& folder, int& budget)
+{
+    if (budget <= 0 || ! folder.isDirectory())
+        return 0;
+
+    juce::int64 total = 0;
+    juce::Array<juce::File> files;
+    folder.findChildFiles (files, juce::File::findFiles, false);
+
+    for (auto& file : files)
+    {
+        if (budget-- <= 0)
+            return total;
+
+        total += file.getSize();
+    }
+
+    juce::Array<juce::File> children;
+    folder.findChildFiles (children, juce::File::findDirectories, false);
+
+    for (auto& child : children)
+        total += folderSize (child, budget);
+
+    return total;
+}
+
+#if JUCE_WINDOWS
+juce::String readStringValue (HKEY root, const std::wstring& subKey, const wchar_t* valueName)
+{
+    HKEY key = nullptr;
+
+    if (RegOpenKeyExW (root, subKey.c_str(), 0, KEY_READ, &key) != ERROR_SUCCESS)
+        return {};
+
+    wchar_t buffer[4096] = {};
+    DWORD bytes = sizeof (buffer);
+    DWORD type = 0;
+    juce::String result;
+
+    if (RegQueryValueExW (key, valueName, nullptr, &type, reinterpret_cast<LPBYTE> (buffer), &bytes) == ERROR_SUCCESS
+        && (type == REG_SZ || type == REG_EXPAND_SZ))
+        result = juce::String (buffer);
+
+    RegCloseKey (key);
+    return result;
+}
+
+/** Kontakt registers every installed library as a subkey holding ContentDir.
+    Vendors sometimes nest one level, so the walk goes two levels deep. */
+void collectLibraries (HKEY root, const std::wstring& path, std::vector<BankLibrary>& out, int depth)
+{
+    HKEY key = nullptr;
+
+    if (RegOpenKeyExW (root, path.c_str(), 0, KEY_READ, &key) != ERROR_SUCCESS)
+        return;
+
+    std::vector<std::wstring> children;
+
+    for (DWORD index = 0;; ++index)
+    {
+        wchar_t name[512] = {};
+        DWORD length = (DWORD) (sizeof (name) / sizeof (wchar_t));
+
+        if (RegEnumKeyExW (key, index, name, &length, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS)
+            break;
+
+        children.push_back (name);
+    }
+
+    RegCloseKey (key);
+
+    for (auto& child : children)
+    {
+        const auto childPath = path + L"\\" + child;
+        const auto contentDir = readStringValue (root, childPath, L"ContentDir");
+
+        if (contentDir.isNotEmpty() && juce::File (contentDir).isDirectory())
+        {
+            BankLibrary library;
+            library.name = juce::String (child.c_str());
+            library.maker = depth > 0 ? juce::String (path.substr (path.find_last_of (L'\\') + 1).c_str())
+                                      : juce::String ("Native Instruments");
+            library.path = contentDir;
+            library.engine = "Kontakt (VST3)";
+            library.ok = true;
+            out.push_back (std::move (library));
+        }
+
+        if (depth == 0)
+            collectLibraries (root, childPath, out, depth + 1);
+    }
+}
+#endif
+
 class PluginEditorWindow : public juce::DocumentWindow
 {
 public:
@@ -35,6 +172,50 @@ public:
 
     void closeButtonPressed() override { setVisible (false); }
 };
+
+#if JUCE_WINDOWS
+/** Hands a file to a plugin editor exactly as Explorer would: the window is told
+    a file was dropped on it, which is the only public way into Kontakt's browser. */
+void sendDropFiles (HWND target, const juce::String& path)
+{
+    const std::wstring wide = path.toWideCharPointer();
+    const size_t bytes = sizeof (DROPFILES) + (wide.size() + 2) * sizeof (wchar_t);
+    HGLOBAL memory = GlobalAlloc (GHND, bytes);
+
+    if (memory == nullptr)
+        return;
+
+    auto* drop = static_cast<DROPFILES*> (GlobalLock (memory));
+
+    if (drop == nullptr)
+    {
+        GlobalFree (memory);
+        return;
+    }
+
+    drop->pFiles = sizeof (DROPFILES);
+    drop->fWide = TRUE;
+    drop->pt.x = 10;
+    drop->pt.y = 10;
+
+    auto* destination = reinterpret_cast<wchar_t*> (reinterpret_cast<char*> (drop) + sizeof (DROPFILES));
+    std::memcpy (destination, wide.c_str(), wide.size() * sizeof (wchar_t));
+    destination[wide.size()] = 0;
+    destination[wide.size() + 1] = 0;
+
+    GlobalUnlock (memory);
+    DragAcceptFiles (target, TRUE);
+
+    if (! PostMessageW (target, WM_DROPFILES, reinterpret_cast<WPARAM> (memory), 0))
+        GlobalFree (memory);
+}
+
+BOOL CALLBACK collectChildWindow (HWND child, LPARAM parameter)
+{
+    reinterpret_cast<std::vector<HWND>*> (parameter)->push_back (child);
+    return TRUE;
+}
+#endif
 }
 
 Track::Track (int indexIn, juce::String nameIn, juce::Colour colourIn)
@@ -216,6 +397,167 @@ void Engine::scanPlugins (std::function<void (juce::String)> onDone)
     });
 }
 
+void Engine::scanBanks()
+{
+    juce::Thread::launch ([this]
+    {
+        std::vector<BankLibrary> found;
+
+       #if JUCE_WINDOWS
+        collectLibraries (HKEY_LOCAL_MACHINE, L"SOFTWARE\\Native Instruments", found, 0);
+        collectLibraries (HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Native Instruments", found, 0);
+        collectLibraries (HKEY_CURRENT_USER, L"SOFTWARE\\Native Instruments", found, 0);
+       #endif
+
+        // A library registered in several hives appears once.
+        std::vector<BankLibrary> unique;
+
+        for (auto& library : found)
+        {
+            const bool seen = std::any_of (unique.begin(), unique.end(), [&library] (const BankLibrary& other)
+            {
+                return other.path.equalsIgnoreCase (library.path);
+            });
+
+            if (! seen)
+                unique.push_back (std::move (library));
+        }
+
+        for (auto& library : unique)
+        {
+            const juce::File folder (library.path);
+            std::vector<juce::File> files;
+            int budget = 600;
+            collectInstrumentFiles (folder.getChildFile ("Instruments"), files, budget);
+
+            if (files.empty())
+            {
+                budget = 600;
+                collectInstrumentFiles (folder, files, budget);
+            }
+
+            for (auto& file : files)
+            {
+                BankInstrument instrument;
+                instrument.name = file.getFileNameWithoutExtension();
+                instrument.path = file.getFullPathName();
+                instrument.size = humanSize (file.getSize());
+                instrument.articulations = "—";
+                instrument.mics = "—";
+                library.instruments.push_back (std::move (instrument));
+            }
+
+            int sizeBudget = 40000;
+            library.size = humanSize (folderSize (folder, sizeBudget));
+        }
+
+        juce::MessageManager::callAsync ([this, unique]
+        {
+            banks = unique;
+
+            for (auto& track : tracks)
+                for (auto& library : banks)
+                    for (auto& instrument : library.instruments)
+                        if (instrument.path == track->loadedBank)
+                            instrument.loaded = true;
+
+            if (onBanksChanged != nullptr)
+                onBanksChanged();
+        });
+    });
+}
+
+bool Engine::loadBankInstrument (int trackIndex, const juce::String& nkiPath, juce::String& message)
+{
+    if (! juce::isPositiveAndBelow (trackIndex, (int) tracks.size()))
+    {
+        message = "Pupitre inconnu";
+        return false;
+    }
+
+    const juce::File file (nkiPath);
+
+    if (! file.existsAsFile())
+    {
+        message = "Fichier introuvable : " + nkiPath;
+        return false;
+    }
+
+    juce::PluginDescription kontakt;
+    bool found = false;
+
+    for (auto& description : knownPlugins.getTypes())
+    {
+        if (description.isInstrument && description.name.containsIgnoreCase ("Kontakt"))
+        {
+            kontakt = description;
+            found = true;
+            break;
+        }
+    }
+
+    if (! found)
+    {
+        message = "Kontakt n'est pas indexé : réanalysez les VST3 (clic droit sur une piste).";
+        return false;
+    }
+
+    auto& track = *tracks[(size_t) trackIndex];
+
+    if (track.plugin == nullptr || ! track.plugin->getName().containsIgnoreCase ("Kontakt"))
+    {
+        juce::String error;
+        auto instance = formats.createPluginInstance (kontakt, currentSampleRate, currentBlockSize, error);
+
+        if (instance == nullptr)
+        {
+            message = "Chargement de Kontakt impossible : " + error;
+            return false;
+        }
+
+        track.plugin = std::move (instance);
+        track.description = kontakt;
+        track.plugin->setPlayConfigDetails (0, 2, currentSampleRate, currentBlockSize);
+        track.plugin->prepareToPlay (currentSampleRate, currentBlockSize);
+        track.buffer.setSize (2, juce::jmax (32, currentBlockSize), false, true, true);
+    }
+
+    selectedTrack = trackIndex;
+    track.loadedBank = nkiPath;
+    openPluginEditor (trackIndex);
+
+    juce::Timer::callAfterDelay (900, [this, nkiPath]
+    {
+        postDropToPluginWindow (nkiPath);
+    });
+
+    message = "« " + file.getFileNameWithoutExtension() + " » envoyé à Kontakt sur " + track.name;
+    return true;
+}
+
+void Engine::postDropToPluginWindow (const juce::String& path)
+{
+   #if JUCE_WINDOWS
+    if (pluginWindow == nullptr)
+        return;
+
+    auto* peer = pluginWindow->getPeer();
+
+    if (peer == nullptr)
+        return;
+
+    auto* window = static_cast<HWND> (peer->getNativeHandle());
+
+    std::vector<HWND> targets { window };
+    EnumChildWindows (window, collectChildWindow, reinterpret_cast<LPARAM> (&targets));
+
+    for (auto target : targets)
+        sendDropFiles (target, path);
+   #else
+    juce::ignoreUnused (path);
+   #endif
+}
+
 void Engine::loadPlugin (int trackIndex, const juce::PluginDescription& description,
                          std::function<void (juce::String)> onDone)
 {
@@ -263,6 +605,7 @@ void Engine::unloadPlugin (int trackIndex)
     track.plugin.reset();
     track.description = {};
     track.pluginState.reset();
+    track.loadedBank.clear();
     pluginWindow.reset();
 }
 
@@ -298,6 +641,7 @@ juce::var Engine::toVar() const
         item->setProperty ("pan", t->pan.load());
         item->setProperty ("mute", t->mute.load());
         item->setProperty ("solo", t->solo.load());
+        item->setProperty ("bank", t->loadedBank);
 
         if (t->plugin != nullptr)
         {
@@ -342,6 +686,7 @@ void Engine::fromVar (const juce::var& data)
             track.pan = (float) (double) item->getProperty ("pan");
             track.mute = (bool) item->getProperty ("mute");
             track.solo = (bool) item->getProperty ("solo");
+            track.loadedBank = item->getProperty ("bank").toString();
 
             const auto xml = item->getProperty ("plugin").toString();
 
