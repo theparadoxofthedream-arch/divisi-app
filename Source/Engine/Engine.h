@@ -32,6 +32,22 @@ struct BankLibrary
     std::vector<BankInstrument> instruments;
 };
 
+/** One slot of a track effect chain. Order in the vector is the audio order. */
+struct InsertSlot
+{
+    juce::PluginDescription description;
+    std::unique_ptr<juce::AudioPluginInstance> plugin;
+    bool bypass = false;
+
+    juce::String displayName() const
+    {
+        if (plugin != nullptr)
+            return plugin->getName();
+
+        return description.name;
+    }
+};
+
 struct Track
 {
     Track (int indexIn, juce::String nameIn, juce::Colour colourIn);
@@ -47,12 +63,19 @@ struct Track
     juce::MemoryBlock pluginState;
     juce::AudioBuffer<float> buffer;
     juce::String loadedBank;
+    juce::String instrumentFile;
+
+    /** False when the instrument instance exists but its state has not been restored,
+        which is how a template loads a section without paying for its samples. */
+    bool instrumentLoaded = true;
+
+    std::vector<std::unique_ptr<InsertSlot>> inserts;
 
     bool hasPlugin() const { return plugin != nullptr; }
     void storePluginState();
 };
 
-/** Owns the audio device, the track list, the transport and the VST3 hosting. */
+/** Owns the audio device, the track list, the transport, the VST3 hosting and the chains. */
 class Engine : public juce::AudioIODeviceCallback,
                public juce::MidiInputCallback
 {
@@ -85,6 +108,19 @@ public:
     void unloadPlugin (int trackIndex);
     void openPluginEditor (int trackIndex);
 
+    // --- effect chain, one chain per track, order is the processing order ---
+    bool addInsert (int trackIndex, const juce::PluginDescription&);
+    void removeInsert (int trackIndex, int slotIndex);
+    bool moveInsert (int trackIndex, int fromIndex, int toIndex);
+    void setInsertBypass (int trackIndex, int slotIndex, bool bypass);
+    void openInsertEditor (int trackIndex, int slotIndex);
+
+    // --- orchestral sections: 0 strings, 1 woodwinds, 2 brass, 3 percussion ---
+    static int sectionOf (int trackIndex);
+    static juce::String sectionName (int section);
+    void unloadSection (int section);
+    bool loadSection (int section, juce::String& message);
+
     /** Bibliothèques Kontakt lues dans le registre Windows, avec les .nki trouvés sur disque. */
     std::vector<BankLibrary> banks;
     std::function<void()> onBanksChanged;
@@ -93,6 +129,9 @@ public:
 
     juce::var toVar() const;
     void fromVar (const juce::var&);
+    /** Loads a project or template, restoring only the selected sections.
+        An unselected track keeps its plugin instance but receives no state. */
+    void fromVarSelective (const juce::var&, bool sections[4]);
 
 private:
     juce::AudioDeviceManager deviceManager;
@@ -102,9 +141,9 @@ private:
     double currentSampleRate = 48000.0;
     int currentBlockSize = 512;
     std::unique_ptr<juce::Component> pluginWindow;
+    std::vector<std::unique_ptr<juce::Component>> insertWindows;
 
     void resetDefaultTracks();
-    void preparePlugins();
     void engineLoadPluginWithState (int trackIndex, const juce::PluginDescription&, const juce::String& state);
     void postDropToPluginWindow (const juce::String& path);
 

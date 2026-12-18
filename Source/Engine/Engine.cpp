@@ -356,6 +356,16 @@ void Engine::audioDeviceIOCallbackWithContext (const float* const*, int,
 
         juce::MidiBuffer trackMidi (midi);
         processor->processBlock (t->buffer, trackMidi);
+
+        for (auto& slot : t->inserts)
+        {
+            if (slot == nullptr || slot->plugin == nullptr || slot->bypass)
+                continue;
+
+            juce::MidiBuffer insertMidi;
+            slot->plugin->processBlock (t->buffer, insertMidi);
+        }
+
         t->buffer.applyGain (t->gain.load());
 
         for (int ch = 0; ch < numOutputChannels; ++ch)
@@ -632,6 +642,163 @@ void Engine::openPluginEditor (int trackIndex)
         pluginWindow = std::make_unique<PluginEditorWindow> (editor, track.name + " \u2014 " + track.plugin->getName());
 }
 
+
+int Engine::sectionOf (int trackIndex)
+{
+    if (trackIndex < 6)  return 0;
+    if (trackIndex < 10) return 1;
+    if (trackIndex < 14) return 2;
+    return 3;
+}
+
+juce::String Engine::sectionName (int section)
+{
+    switch (section)
+    {
+        case 0:  return "Cordes";
+        case 1:  return "Bois";
+        case 2:  return "Cuivres";
+        default: return "Percussions";
+    }
+}
+
+bool Engine::addInsert (int trackIndex, const juce::PluginDescription& description)
+{
+    if (! juce::isPositiveAndBelow (trackIndex, (int) tracks.size()))
+        return false;
+
+    juce::String error;
+    auto instance = formats.createPluginInstance (description, currentSampleRate, currentBlockSize, error);
+
+    if (instance == nullptr)
+        return false;
+
+    instance->setPlayConfigDetails (2, 2, currentSampleRate, currentBlockSize);
+    instance->prepareToPlay (currentSampleRate, currentBlockSize);
+
+    auto slot = std::make_unique<InsertSlot>();
+    slot->description = description;
+    slot->plugin = std::move (instance);
+
+    tracks[(size_t) trackIndex]->inserts.push_back (std::move (slot));
+    return true;
+}
+
+void Engine::removeInsert (int trackIndex, int slotIndex)
+{
+    if (! juce::isPositiveAndBelow (trackIndex, (int) tracks.size()))
+        return;
+
+    auto& inserts = tracks[(size_t) trackIndex]->inserts;
+
+    if (! juce::isPositiveAndBelow (slotIndex, (int) inserts.size()))
+        return;
+
+    if (inserts[(size_t) slotIndex] != nullptr && inserts[(size_t) slotIndex]->plugin != nullptr)
+        inserts[(size_t) slotIndex]->plugin->releaseResources();
+
+    inserts.erase (inserts.begin() + slotIndex);
+}
+
+bool Engine::moveInsert (int trackIndex, int fromIndex, int toIndex)
+{
+    if (! juce::isPositiveAndBelow (trackIndex, (int) tracks.size()))
+        return false;
+
+    auto& inserts = tracks[(size_t) trackIndex]->inserts;
+    const int count = (int) inserts.size();
+
+    if (! juce::isPositiveAndBelow (fromIndex, count) || ! juce::isPositiveAndBelow (toIndex, count))
+        return false;
+
+    if (fromIndex == toIndex)
+        return true;
+
+    auto moved = std::move (inserts[(size_t) fromIndex]);
+    inserts.erase (inserts.begin() + fromIndex);
+    inserts.insert (inserts.begin() + toIndex, std::move (moved));
+    return true;
+}
+
+void Engine::setInsertBypass (int trackIndex, int slotIndex, bool bypass)
+{
+    if (! juce::isPositiveAndBelow (trackIndex, (int) tracks.size()))
+        return;
+
+    auto& inserts = tracks[(size_t) trackIndex]->inserts;
+
+    if (juce::isPositiveAndBelow (slotIndex, (int) inserts.size()) && inserts[(size_t) slotIndex] != nullptr)
+        inserts[(size_t) slotIndex]->bypass = bypass;
+}
+
+void Engine::openInsertEditor (int trackIndex, int slotIndex)
+{
+    if (! juce::isPositiveAndBelow (trackIndex, (int) tracks.size()))
+        return;
+
+    auto& track = *tracks[(size_t) trackIndex];
+
+    if (! juce::isPositiveAndBelow (slotIndex, (int) track.inserts.size()))
+        return;
+
+    auto* slot = track.inserts[(size_t) slotIndex].get();
+
+    if (slot == nullptr || slot->plugin == nullptr || ! slot->plugin->hasEditor())
+        return;
+
+    if (auto* editor = slot->plugin->createEditorIfNeeded())
+        insertWindows.push_back (std::make_unique<PluginEditorWindow> (editor,
+                                  track.name + " \u2014 " + slot->displayName()));
+}
+
+void Engine::unloadSection (int section)
+{
+    for (auto& track : tracks)
+    {
+        if (sectionOf (track->index) != section || track->plugin == nullptr)
+            continue;
+
+        track->storePluginState();
+        track->plugin->releaseResources();
+        track->plugin.reset();
+        track->instrumentLoaded = false;
+    }
+}
+
+bool Engine::loadSection (int section, juce::String& message)
+{
+    int restored = 0;
+
+    for (auto& track : tracks)
+    {
+        if (sectionOf (track->index) != section || track->plugin != nullptr)
+            continue;
+
+        if (track->description.name.isEmpty())
+            continue;
+
+        juce::String error;
+        auto instance = formats.createPluginInstance (track->description, currentSampleRate, currentBlockSize, error);
+
+        if (instance == nullptr)
+            continue;
+
+        track->plugin = std::move (instance);
+        track->plugin->setPlayConfigDetails (0, 2, currentSampleRate, currentBlockSize);
+        track->plugin->prepareToPlay (currentSampleRate, currentBlockSize);
+        track->buffer.setSize (2, juce::jmax (32, currentBlockSize), false, true, true);
+
+        if (track->pluginState.getSize() > 0)
+            track->plugin->setStateInformation (track->pluginState.getData(), (int) track->pluginState.getSize());
+
+        track->instrumentLoaded = true;
+        ++restored;
+    }
+
+    message = juce::String (restored) + " pupitre(s) rechargé(s) — " + sectionName (section);
+    return restored > 0;
+}
+
 juce::var Engine::toVar() const
 {
     auto root = std::make_unique<juce::DynamicObject>();
@@ -649,6 +816,33 @@ juce::var Engine::toVar() const
         item->setProperty ("mute", t->mute.load());
         item->setProperty ("solo", t->solo.load());
         item->setProperty ("bank", t->loadedBank);
+        item->setProperty ("instrumentFile", t->instrumentFile);
+        item->setProperty ("loaded", t->instrumentLoaded);
+
+        juce::Array<juce::var> insertArray;
+
+        for (auto& slot : t->inserts)
+        {
+            if (slot == nullptr)
+                continue;
+
+            auto insertObject = std::make_unique<juce::DynamicObject>();
+            insertObject->setProperty ("bypass", slot->bypass);
+
+            if (auto xml = slot->description.createXml())
+                insertObject->setProperty ("plugin", xml->toString (juce::XmlElement::TextFormat().singleLine()));
+
+            if (slot->plugin != nullptr)
+            {
+                juce::MemoryBlock insertState;
+                slot->plugin->getStateInformation (insertState);
+                insertObject->setProperty ("state", insertState.toBase64Encoding());
+            }
+
+            insertArray.add (juce::var (insertObject.release()));
+        }
+
+        item->setProperty ("inserts", insertArray);
 
         if (t->plugin != nullptr)
         {
@@ -670,6 +864,12 @@ juce::var Engine::toVar() const
 
 void Engine::fromVar (const juce::var& data)
 {
+    bool everything[4] = { true, true, true, true };
+    fromVarSelective (data, everything);
+}
+
+void Engine::fromVarSelective (const juce::var& data, bool sections[4])
+{
     auto* root = data.getDynamicObject();
 
     if (root == nullptr)
@@ -677,36 +877,124 @@ void Engine::fromVar (const juce::var& data)
 
     setTempo ((double) root->getProperty ("tempo"));
 
-    auto trackArray = root->getProperty ("tracks");
+    auto* array = root->getProperty ("tracks").getArray();
 
-    if (auto* array = trackArray.getArray())
+    if (array == nullptr)
+        return;
+
+    for (int i = 0; i < juce::jmin (array->size(), (int) tracks.size()); ++i)
     {
-        for (int i = 0; i < juce::jmin (array->size(), (int) tracks.size()); ++i)
+        auto* item = (*array)[i].getDynamicObject();
+
+        if (item == nullptr)
+            continue;
+
+        auto& track = *tracks[(size_t) i];
+        const bool wanted = sections[juce::jlimit (0, 3, sectionOf (i))];
+
+        track.gain = (float) (double) item->getProperty ("gain");
+        track.pan = (float) (double) item->getProperty ("pan");
+        track.mute = (bool) item->getProperty ("mute");
+        track.solo = (bool) item->getProperty ("solo");
+        track.loadedBank = item->getProperty ("bank").toString();
+        track.instrumentFile = item->getProperty ("instrumentFile").toString();
+
+        // The instance always exists, even for an unchecked section: Kontakt waits empty
+        // in the background and only costs what an empty plugin costs.
+        const auto xml = item->getProperty ("plugin").toString();
+
+        if (xml.isNotEmpty())
         {
-            auto* item = (*array)[i].getDynamicObject();
-
-            if (item == nullptr)
-                continue;
-
-            auto& track = *tracks[(size_t) i];
-            track.gain = (float) (double) item->getProperty ("gain");
-            track.pan = (float) (double) item->getProperty ("pan");
-            track.mute = (bool) item->getProperty ("mute");
-            track.solo = (bool) item->getProperty ("solo");
-            track.loadedBank = item->getProperty ("bank").toString();
-
-            const auto xml = item->getProperty ("plugin").toString();
-
-            if (xml.isEmpty())
-                continue;
-
             juce::PluginDescription description;
 
             if (auto element = juce::parseXML (xml))
                 description.loadFromXml (*element);
 
-            const auto state = item->getProperty ("state").toString();
-            engineLoadPluginWithState (i, description, state);
+            if (description.name.isNotEmpty())
+            {
+                juce::String error;
+                auto instance = formats.createPluginInstance (description, currentSampleRate, currentBlockSize, error);
+
+                if (instance != nullptr)
+                {
+                    track.plugin = std::move (instance);
+                    track.description = description;
+                    track.plugin->setPlayConfigDetails (0, 2, currentSampleRate, currentBlockSize);
+                    track.plugin->prepareToPlay (currentSampleRate, currentBlockSize);
+                    track.buffer.setSize (2, juce::jmax (32, currentBlockSize), false, true, true);
+
+                    const auto state = item->getProperty ("state").toString();
+
+                    if (wanted && state.isNotEmpty())
+                    {
+                        juce::MemoryBlock memory;
+                        memory.fromBase64Encoding (state);
+
+                        if (memory.getSize() > 0)
+                            track.plugin->setStateInformation (memory.getData(), (int) memory.getSize());
+
+                        track.instrumentLoaded = true;
+                    }
+                    else
+                    {
+                        track.instrumentLoaded = false;
+                    }
+                }
+            }
+        }
+
+        for (auto& existing : track.inserts)
+            if (existing != nullptr && existing->plugin != nullptr)
+                existing->plugin->releaseResources();
+
+        track.inserts.clear();
+
+        if (! wanted)
+            continue;
+
+        if (auto* insertArray = item->getProperty ("inserts").getArray())
+        {
+            for (auto& insertVar : *insertArray)
+            {
+                auto* insertObject = insertVar.getDynamicObject();
+
+                if (insertObject == nullptr)
+                    continue;
+
+                juce::PluginDescription insertDescription;
+
+                if (auto element = juce::parseXML (insertObject->getProperty ("plugin").toString()))
+                    insertDescription.loadFromXml (*element);
+                else
+                    continue;
+
+                juce::String error;
+                auto instance = formats.createPluginInstance (insertDescription, currentSampleRate, currentBlockSize, error);
+
+                if (instance == nullptr)
+                    continue;
+
+                instance->setPlayConfigDetails (2, 2, currentSampleRate, currentBlockSize);
+                instance->prepareToPlay (currentSampleRate, currentBlockSize);
+
+                auto slot = std::make_unique<InsertSlot>();
+                slot->description = insertDescription;
+                slot->plugin = std::move (instance);
+                slot->bypass = (bool) insertObject->getProperty ("bypass");
+
+                const auto insertState = insertObject->getProperty ("state").toString();
+
+                if (insertState.isNotEmpty())
+                {
+                    juce::MemoryBlock memory;
+                    memory.fromBase64Encoding (insertState);
+
+                    if (memory.getSize() > 0)
+                        slot->plugin->setStateInformation (memory.getData(), (int) memory.getSize());
+                }
+
+                track.inserts.push_back (std::move (slot));
+            }
         }
     }
 }

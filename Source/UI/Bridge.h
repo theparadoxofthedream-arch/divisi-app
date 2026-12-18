@@ -28,11 +28,13 @@ private:
     juce::File currentProject;
     std::unique_ptr<juce::FileChooser> chooser;
     std::vector<juce::PluginDescription> menuPlugins;
+    std::vector<juce::PluginDescription> menuEffects;
 
     void pushState();
     void pushBanks();
     void toast (const juce::String&);
     void showTrackMenu (int trackIndex);
+    void showInsertMenu (int trackIndex);
     void showAudioSettings();
     void saveProject (bool saveAs);
     void openProject();

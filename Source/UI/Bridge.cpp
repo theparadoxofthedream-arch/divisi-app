@@ -139,6 +139,23 @@ void Bridge::pushState()
         item->setProperty ("mute", track->mute.load());
         item->setProperty ("plugin", track->hasPlugin() ? track->plugin->getName() : juce::String());
         item->setProperty ("bank", track->loadedBank);
+        item->setProperty ("loaded", track->instrumentLoaded);
+        item->setProperty ("inserts", (int) track->inserts.size());
+
+        juce::Array<juce::var> chain;
+
+        for (auto& slot : track->inserts)
+        {
+            if (slot == nullptr)
+                continue;
+
+            auto* entry = new juce::DynamicObject();
+            entry->setProperty ("name", slot->displayName());
+            entry->setProperty ("bypass", slot->bypass);
+            chain.add (juce::var (entry));
+        }
+
+        item->setProperty ("chain", chain);
         trackArray.add (juce::var (item));
     }
 
@@ -315,6 +332,33 @@ void Bridge::showTrackMenu (int trackIndex)
     menu.addItem (901, "Retirer l'instrument",
                   engine.tracks[(size_t) trackIndex]->hasPlugin());
     menu.addSeparator();
+    juce::PopupMenu effects;
+
+    for (auto& description : engine.knownPlugins.getTypes())
+    {
+        if (description.isInstrument)
+            continue;
+
+        menuEffects.push_back (description);
+        effects.addItem (1000 + (int) menuEffects.size(),
+                         description.manufacturerName + " — " + description.name);
+    }
+
+    if (effects.getNumItems() == 0)
+        effects.addItem (-1, "Aucun effet VST3 détecté", false, false);
+
+    menu.addSubMenu ("Effets (VST3)", effects);
+    menu.addItem (902, "Chaîne d'effets…", engine.tracks[(size_t) trackIndex]->inserts.size() > 0);
+
+    const int section = Engine::sectionOf (trackIndex);
+    bool sectionLoaded = false;
+
+    for (auto& track : engine.tracks)
+        if (Engine::sectionOf (track->index) == section && track->hasPlugin())
+            sectionLoaded = true;
+
+    menu.addItem (920, juce::String (sectionLoaded ? "Décharger la section " : "Recharger la section ")
+                        + Engine::sectionName (section));
     menu.addItem (910, "Réanalyser les VST3");
     menu.addItem (911, "Réglages audio…");
 
@@ -344,6 +388,44 @@ void Bridge::showTrackMenu (int trackIndex)
                                 engine.unloadPlugin (trackIndex);
                                 pushState();
                             }
+                            else if (result >= 1001 && result <= 1000 + (int) menuEffects.size())
+                            {
+                                const auto description = menuEffects[(size_t) (result - 1001)];
+
+                                if (engine.addInsert (trackIndex, description))
+                                    toast (description.name + " ajouté sur " + engine.tracks[(size_t) trackIndex]->name);
+                                else
+                                    toast ("Effet impossible à charger");
+
+                                pushState();
+                            }
+                            else if (result == 902)
+                            {
+                                showInsertMenu (trackIndex);
+                            }
+                            else if (result == 920)
+                            {
+                                const int section = Engine::sectionOf (trackIndex);
+                                bool loaded = false;
+
+                                for (auto& track : engine.tracks)
+                                    if (Engine::sectionOf (track->index) == section && track->hasPlugin())
+                                        loaded = true;
+
+                                if (loaded)
+                                {
+                                    engine.unloadSection (section);
+                                    toast ("Section " + Engine::sectionName (section) + " déchargée");
+                                }
+                                else
+                                {
+                                    juce::String message;
+                                    engine.loadSection (section, message);
+                                    toast (message);
+                                }
+
+                                pushState();
+                            }
                             else if (result == 910)
                             {
                                 engine.scanPlugins ([this] (juce::String message) { toast (message); });
@@ -353,6 +435,62 @@ void Bridge::showTrackMenu (int trackIndex)
                                 showAudioSettings();
                             }
                         });
+}
+
+void Bridge::showInsertMenu (int trackIndex)
+{
+    auto& track = *engine.tracks[(size_t) trackIndex];
+
+    juce::PopupMenu chain;
+
+    for (int i = 0; i < (int) track.inserts.size(); ++i)
+    {
+        auto* slot = track.inserts[(size_t) i].get();
+
+        if (slot == nullptr)
+            continue;
+
+        juce::PopupMenu slotMenu;
+        slotMenu.addItem (2000 + i * 10 + 1, "Ouvrir l'interface");
+        slotMenu.addItem (2000 + i * 10 + 2, slot->bypass ? "Réactiver" : "Contourner");
+        slotMenu.addItem (2000 + i * 10 + 3, "Monter", i > 0);
+        slotMenu.addItem (2000 + i * 10 + 4, "Descendre", i < (int) track.inserts.size() - 1);
+        slotMenu.addItem (2000 + i * 10 + 5, "Retirer");
+
+        chain.addSubMenu (juce::String (i + 1) + ". " + slot->displayName()
+                              + (slot->bypass ? " (contourné)" : juce::String()), slotMenu);
+    }
+
+    if (chain.getNumItems() == 0)
+        return;
+
+    chain.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&web)
+                                                     .withParentComponent (this),
+                         [this, trackIndex] (int result)
+                         {
+                             if (result < 2001)
+                                 return;
+
+                             const int index = (result - 2000) / 10;
+                             const int action = result % 10;
+                             auto& inserts = engine.tracks[(size_t) trackIndex]->inserts;
+
+                             if (index < 0 || index >= (int) inserts.size())
+                                 return;
+
+                             if (action == 1)
+                                 engine.openInsertEditor (trackIndex, index);
+                             else if (action == 2)
+                                 engine.setInsertBypass (trackIndex, index, ! inserts[(size_t) index]->bypass);
+                             else if (action == 3)
+                                 engine.moveInsert (trackIndex, index, index - 1);
+                             else if (action == 4)
+                                 engine.moveInsert (trackIndex, index, index + 1);
+                             else if (action == 5)
+                                 engine.removeInsert (trackIndex, index);
+
+                             pushState();
+                         });
 }
 
 void Bridge::showAudioSettings()
@@ -417,9 +555,37 @@ void Bridge::openProject()
                                   return;
 
                               currentProject = file;
-                              engine.fromVar (juce::JSON::parse (file.loadFileAsString()));
-                              pushState();
-                              toast ("Projet ouvert");
+
+                              juce::PopupMenu sections;
+                              sections.addSectionHeader ("Que charger dans ce projet ?");
+                              sections.addItem (1, "Tout");
+                              sections.addItem (2, "Cordes seulement");
+                              sections.addItem (3, "Bois seulement");
+                              sections.addItem (4, "Cuivres seulement");
+                              sections.addItem (5, "Percussions seulement");
+                              sections.addItem (6, "Structure seule — rien n'est chargé");
+
+                              sections.showMenuAsync (juce::PopupMenu::Options()
+                                                          .withTargetComponent (&web)
+                                                          .withParentComponent (this),
+                                                      [this, file] (int choice)
+                                                      {
+                                                          if (choice == 0)
+                                                              return;
+
+                                                          bool load[4] = { false, false, false, false };
+
+                                                          if (choice == 1)
+                                                              load[0] = load[1] = load[2] = load[3] = true;
+                                                          else if (choice >= 2 && choice <= 5)
+                                                              load[choice - 2] = true;
+
+                                                          engine.fromVarSelective (juce::JSON::parse (file.loadFileAsString()),
+                                                                                   load);
+                                                          pushState();
+                                                          toast (choice == 6 ? "Structure chargée, instruments vides"
+                                                                             : "Projet ouvert");
+                                                      });
                           });
 }
 }
