@@ -307,7 +307,7 @@ juce::var Engine::toVar() const
             if (auto xml = t->description.createXml())
                 item->setProperty ("plugin", xml->toString (juce::XmlElement::TextFormat().singleLine()));
 
-            item->setProperty ("state", juce::Base64::convertToBase64 (state));
+            item->setProperty ("state", state.toBase64Encoding());
         }
 
         trackArray.add (juce::var (item.release()));
@@ -370,7 +370,7 @@ void Engine::engineLoadPluginWithState (int trackIndex, const juce::PluginDescri
             return;
 
         juce::MemoryBlock memory;
-        juce::Base64::convertFromBase64 (state, memory);
+        memory.fromBase64Encoding (state);
 
         if (memory.getSize() > 0)
             track.plugin->setStateInformation (memory.getData(), (int) memory.getSize());
