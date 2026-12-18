@@ -43,6 +43,7 @@ Track::Track (int indexIn, juce::String nameIn, juce::Colour colourIn)
 void Track::storePluginState()
 {
     pluginState.reset();
+
     if (plugin != nullptr)
         plugin->getStateInformation (pluginState);
 }
@@ -55,9 +56,10 @@ Engine::Engine()
 Engine::~Engine()
 {
     deviceManager.removeAudioCallback (this);
-    deviceManager.removeMidiInputDeviceCallback ({}, this);
+    deviceManager.removeMidiInputDeviceCallback (juce::String(), this);
     deviceManager.closeAudioDevice();
     pluginWindow.reset();
+
     for (auto& t : tracks)
         if (t->plugin != nullptr)
             t->plugin->releaseResources();
@@ -66,7 +68,9 @@ Engine::~Engine()
 void Engine::resetDefaultTracks()
 {
     tracks.clear();
+
     const int count = (int) juce::numElementsInArray (defaultNames);
+
     for (int i = 0; i < count; ++i)
         tracks.push_back (std::make_unique<Track> (i, juce::String::fromUTF8 (defaultNames[i]), colourFor (i)));
 }
@@ -76,6 +80,7 @@ void Engine::initialise()
     resetDefaultTracks();
 
     auto error = deviceManager.initialiseWithDefaultDevices (0, 2);
+
     if (error.isNotEmpty())
         juce::Logger::writeToLog ("Audio: " + error);
 
@@ -84,7 +89,7 @@ void Engine::initialise()
     for (auto& device : juce::MidiInput::getAvailableDevices())
         deviceManager.setMidiInputDeviceEnabled (device.identifier, true);
 
-    deviceManager.addMidiInputDeviceCallback ({}, this);
+    deviceManager.addMidiInputDeviceCallback (juce::String(), this);
 
     if (auto* device = deviceManager.getCurrentAudioDevice())
     {
@@ -179,7 +184,12 @@ void Engine::audioDeviceIOCallbackWithContext (const float* const*, int,
 
 void Engine::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& message)
 {
-    keyboard.processNextMidiEvent (message);
+    if (message.isNoteOn())
+        keyboard.noteOn (message.getChannel(), message.getNoteNumber(), message.getFloatVelocity());
+    else if (message.isNoteOff())
+        keyboard.noteOff (message.getChannel(), message.getNoteNumber(), 0.0f);
+    else if (message.isAllNotesOff() || message.isAllSoundOff())
+        keyboard.allNotesOff (message.getChannel(), false);
 }
 
 void Engine::scanPlugins (std::function<void (juce::String)> onDone)
@@ -242,7 +252,8 @@ void Engine::loadPlugin (int trackIndex, const juce::PluginDescription& descript
         if (loader->instance == nullptr)
         {
             if (onDone != nullptr)
-                onDone ("Impossible de charger " + juce::String (loader->error));
+                onDone ("Impossible de charger : " + loader->error);
+
             return;
         }
 
@@ -254,10 +265,11 @@ void Engine::loadPlugin (int trackIndex, const juce::PluginDescription& descript
         track.buffer.setSize (2, juce::jmax (32, currentBlockSize), false, true, true);
 
         selectedTrack = trackIndex;
-        openPluginEditor (trackIndex);
 
         if (onDone != nullptr)
             onDone (description.name + " chargé sur " + track.name);
+
+        openPluginEditor (trackIndex);
     };
 
     (*poll)();
@@ -269,6 +281,7 @@ void Engine::unloadPlugin (int trackIndex)
         return;
 
     auto& track = *tracks[(size_t) trackIndex];
+
     if (track.plugin == nullptr)
         return;
 
@@ -286,13 +299,14 @@ void Engine::openPluginEditor (int trackIndex)
         return;
 
     auto& track = *tracks[(size_t) trackIndex];
+
     if (track.plugin == nullptr || ! track.plugin->hasEditor())
         return;
 
     pluginWindow.reset();
 
     if (auto* editor = track.plugin->createEditorIfNeeded())
-        pluginWindow = std::make_unique<PluginEditorWindow> (editor, track.name + " — " + track.plugin->getName());
+        pluginWindow = std::make_unique<PluginEditorWindow> (editor, track.name + " \u2014 " + track.plugin->getName());
 }
 
 juce::var Engine::toVar() const
@@ -316,7 +330,10 @@ juce::var Engine::toVar() const
         {
             juce::MemoryBlock state;
             t->plugin->getStateInformation (state);
-            item->setProperty ("plugin", t->description.createXml()->toString (juce::XmlElement::TextFormat().singleLine()));
+
+            if (auto xml = t->description.createXml())
+                item->setProperty ("plugin", xml->toString (juce::XmlElement::TextFormat().singleLine()));
+
             item->setProperty ("state", state.toBase64Encoding());
         }
 
@@ -330,17 +347,20 @@ juce::var Engine::toVar() const
 void Engine::fromVar (const juce::var& data)
 {
     auto* root = data.getDynamicObject();
+
     if (root == nullptr)
         return;
 
     setTempo ((double) root->getProperty ("tempo"));
 
     auto trackArray = root->getProperty ("tracks");
+
     if (auto* array = trackArray.getArray())
     {
         for (int i = 0; i < juce::jmin (array->size(), (int) tracks.size()); ++i)
         {
             auto* item = (*array)[i].getDynamicObject();
+
             if (item == nullptr)
                 continue;
 
@@ -351,21 +371,39 @@ void Engine::fromVar (const juce::var& data)
             track.solo = (bool) item->getProperty ("solo");
 
             const auto xml = item->getProperty ("plugin").toString();
-            if (xml.isNotEmpty())
-            {
-                juce::PluginDescription description;
-                if (auto element = juce::parseXML (xml))
-                    description.loadFromXml (*element);
 
-                loadPlugin (i, description);
+            if (xml.isEmpty())
+                continue;
 
-                const auto state = item->getProperty ("state").toString();
-                if (state.isNotEmpty())
-                    if (auto memory = juce::MemoryBlock::fromBase64String (state))
-                        if (track.plugin != nullptr)
-                            track.plugin->setStateInformation (memory->getData(), (int) memory->getSize());
-            }
+            juce::PluginDescription description;
+
+            if (auto element = juce::parseXML (xml))
+                description.loadFromXml (*element);
+
+            const auto state = item->getProperty ("state").toString();
+
+            engineLoadPluginWithState (i, description, state);
         }
     }
+}
+
+void Engine::engineLoadPluginWithState (int trackIndex, const juce::PluginDescription& description,
+                                        const juce::String& state)
+{
+    loadPlugin (trackIndex, description, [this, trackIndex, state] (juce::String)
+    {
+        if (state.isEmpty())
+            return;
+
+        auto& track = *tracks[(size_t) trackIndex];
+
+        if (track.plugin == nullptr)
+            return;
+
+        const auto memory = juce::Base64::convertFromBase64 (state);
+
+        if (memory.getSize() > 0)
+            track.plugin->setStateInformation (memory.getData(), (int) memory.getSize());
+    });
 }
 }

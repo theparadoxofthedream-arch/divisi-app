@@ -42,7 +42,7 @@ public:
     void rewind();
     bool isPlaying() const { return playing.load(); }
 
-    double getBeats() const;                    // quarter notes since zero
+    double getBeats() const;
     void setTempo (double newTempo);
     double getTempo() const { return tempo.load(); }
 
@@ -72,6 +72,7 @@ private:
 
     void resetDefaultTracks();
     void preparePlugins();
+    void engineLoadPluginWithState (int trackIndex, const juce::PluginDescription&, const juce::String& state);
 
     void audioDeviceIOCallbackWithContext (const float* const*, int, float* const*, int, int,
                                            const juce::AudioIODeviceCallbackContext&) override;
