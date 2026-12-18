@@ -157,6 +157,14 @@ void collectLibraries (HKEY root, const std::wstring& path, std::vector<BankLibr
 }
 #endif
 
+struct DivisiDropHeader
+{
+    unsigned long pFiles;
+    POINT pt;
+    int fNC;
+    int fWide;
+};
+
 class PluginEditorWindow : public juce::DocumentWindow
 {
 public:
@@ -179,13 +187,13 @@ public:
 void sendDropFiles (HWND target, const juce::String& path)
 {
     const std::wstring wide = path.toWideCharPointer();
-    const size_t bytes = sizeof (DROPFILES) + (wide.size() + 2) * sizeof (wchar_t);
+    const size_t bytes = sizeof (DivisiDropHeader) + (wide.size() + 2) * sizeof (wchar_t);
     HGLOBAL memory = GlobalAlloc (GHND, bytes);
 
     if (memory == nullptr)
         return;
 
-    auto* drop = static_cast<DROPFILES*> (GlobalLock (memory));
+    auto* drop = static_cast<DivisiDropHeader*> (GlobalLock (memory));
 
     if (drop == nullptr)
     {
@@ -193,18 +201,17 @@ void sendDropFiles (HWND target, const juce::String& path)
         return;
     }
 
-    drop->pFiles = sizeof (DROPFILES);
+    drop->pFiles = sizeof (DivisiDropHeader);
     drop->fWide = TRUE;
     drop->pt.x = 10;
     drop->pt.y = 10;
 
-    auto* destination = reinterpret_cast<wchar_t*> (reinterpret_cast<char*> (drop) + sizeof (DROPFILES));
+    auto* destination = reinterpret_cast<wchar_t*> (reinterpret_cast<char*> (drop) + sizeof (DivisiDropHeader));
     std::memcpy (destination, wide.c_str(), wide.size() * sizeof (wchar_t));
     destination[wide.size()] = 0;
     destination[wide.size() + 1] = 0;
 
     GlobalUnlock (memory);
-    DragAcceptFiles (target, TRUE);
 
     if (! PostMessageW (target, WM_DROPFILES, reinterpret_cast<WPARAM> (memory), 0))
         GlobalFree (memory);
