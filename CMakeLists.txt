@@ -32,7 +32,8 @@ juce_add_gui_app(Divisi
 target_sources(Divisi PRIVATE
     Source/Main.cpp
     Source/Engine/Engine.cpp
-    Source/UI/Bridge.cpp)
+    Source/UI/Bridge.cpp
+    Source/Midi/MidiFile.cpp)
 
 target_compile_definitions(Divisi PRIVATE
     JUCE_WEB_BROWSER=1
