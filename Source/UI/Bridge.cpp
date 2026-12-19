@@ -129,6 +129,8 @@ void Bridge::pushState()
     state->setProperty ("bpm", engine.getTempo());
     state->setProperty ("selected", engine.selectedTrack);
     state->setProperty ("banks", (int) engine.banks.size());
+    state->setProperty ("recording", engine.isRecording());
+    state->setProperty ("lengthBeats", engine.lengthInBeats());
 
     juce::Array<juce::var> trackArray;
 
@@ -340,6 +342,54 @@ void Bridge::handleEvent (const juce::var& value)
     else if (command == "midi.export")
     {
         exportMidi (object->getProperty ("data"));
+    }
+    else if (command == "notes.set")
+    {
+        engine.setNotes (object->getProperty ("notes"));
+    }
+    else if (command == "notes.get")
+    {
+        web.evaluateJavascript ("window.__divisiNotes && window.__divisiNotes("
+                                    + juce::JSON::toString (engine.getNotes(), true) + ");",
+                                nullptr);
+    }
+    else if (command == "record")
+    {
+        if (engine.isRecording())
+            engine.stopRecording();
+        else
+            engine.startRecording();
+
+        pushState();
+    }
+    else if (command == "export.wav")
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Exporter l'audio",
+                                                       juce::File::getSpecialLocation (juce::File::userMusicDirectory)
+                                                           .getChildFile ("Divisi.wav"),
+                                                       "*.wav");
+
+        chooser->launchAsync (juce::FileBrowserComponent::saveMode
+                                  | juce::FileBrowserComponent::canSelectFiles,
+                              [this] (const juce::FileChooser& fc)
+        {
+            auto file = fc.getResult();
+
+            if (file == juce::File())
+                return;
+
+            file = file.withFileExtension (".wav");
+            toast ("Rendu en cours...");
+
+            juce::String error;
+
+            if (engine.exportWav (file, error))
+                toast ("Exporte : " + file.getFileName());
+            else
+                toast ("Echec : " + error);
+
+            pushState();
+        });
     }
     else if (command == "note")
     {
