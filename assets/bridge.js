@@ -295,3 +295,321 @@
 
   window.addEventListener('load', boot);
 })();
+
+/* ================================================================
+   COUCHE DE CORRECTION — décembre 2026
+   Corrige les points signalés sans rien retirer de la maquette.
+   Tout est enveloppé : une erreur ici ne casse jamais la page.
+   ================================================================ */
+(function () {
+  if (window.__divisiFix) return;
+  window.__divisiFix = true;
+
+  var $ = function (s, r) { try { return (r || document).querySelector(s); } catch (e) { return null; } };
+  var $$ = function (s, r) { try { return [].slice.call((r || document).querySelectorAll(s)); } catch (e) { return []; } };
+  var state = function () { return window.__DIVISI_STATE || {}; };
+  var ui = {};
+
+  function say(msg) { try { window.__divisiToast ? window.__divisiToast(msg) : console.log('[Divisi] ' + msg); } catch (e) {} }
+
+  /* ---------- 7. transport centré ---------- */
+  function css() {
+    var s = document.createElement('style');
+    s.textContent = [
+      '[class*="transport" i]:not(.transportrow){display:flex!important;align-items:center!important;justify-content:center!important;gap:8px!important}',
+      '[class*="transport" i] > *{margin-left:0!important;margin-right:0!important;flex:0 0 auto}',
+      '#ph{transition:none!important;will-change:transform}',
+      '.divisi-master{min-width:74px;display:flex;flex-direction:column;gap:4px;align-items:center;padding:6px 4px;border-left:2px solid #8E9CAD}',
+      '.divisi-master .lab{font:600 9px/1.2 system-ui;letter-spacing:.06em;color:#5D6B79}',
+      '.divisi-master .fader{writing-mode:vertical-lr;direction:rtl;width:18px;height:110px}',
+      '.divisi-panel{position:fixed;top:0;right:0;height:100%;width:320px;background:#F2F5F8;border-left:2px solid #8E9CAD;z-index:99999;display:none;flex-direction:column;font:12px system-ui;color:#1B2733;box-shadow:-6px 0 18px rgba(0,0,0,.18)}',
+      '.divisi-panel.on{display:flex}',
+      '.divisi-panel h4{margin:0;padding:10px 12px;background:#415A90;color:#fff;font:600 12px system-ui;display:flex;justify-content:space-between;align-items:center}',
+      '.divisi-panel h4 button{background:transparent;border:0;color:#fff;font-size:16px;cursor:pointer}',
+      '.divisi-panel .body{padding:10px 12px;overflow:auto;display:flex;flex-direction:column;gap:8px}',
+      '.divisi-panel .row{display:flex;gap:6px;align-items:center;justify-content:space-between;background:#fff;border:1px solid #C8D1D9;border-radius:6px;padding:6px 8px}',
+      '.divisi-panel .ins{display:flex;flex-direction:column;gap:4px}',
+      '.divisi-panel .ins .it{display:flex;justify-content:space-between;background:#fff;border:1px solid #C8D1D9;border-radius:6px;padding:5px 8px}',
+      '.divisi-btn{background:#415A90;color:#fff;border:0;border-radius:6px;padding:7px 10px;font:600 11px system-ui;cursor:pointer}',
+      '.divisi-btn.alt{background:#fff;color:#1B2733;border:1px solid #8E9CAD}',
+      '.divisi-btn:active{transform:translateY(1px)}',
+      'body.divisi-mix-wide [class*="mxstrip" i],body.divisi-mix-wide .mzi{min-width:132px!important}',
+      'body.divisi-mix-narrow [class*="mxstrip" i],body.divisi-mix-narrow .mzi{min-width:52px!important}',
+      '.divisi-tools{display:flex;gap:4px;margin-left:6px}',
+      '.divisi-tools .divisi-btn{padding:4px 7px;font-size:10px}'
+    ].join('\n');
+    (document.head || document.documentElement).appendChild(s);
+  }
+
+  /* ---------- 2. placer la tête de lecture ---------- */
+  function beatsFromX(x, el) {
+    var st = state();
+    var rect = el.getBoundingClientRect();
+    var ppb = st.pxPerBeat || 74 / 4;          /* 74 px par mesure, 4 temps */
+    var beats = Math.max(0, (x - rect.left) / ppb);
+    return Math.round(beats * 4) / 4;          /* au seizième */
+  }
+
+  function bindSeek() {
+    var zones = $$('#ruler, .ruler, [class*="ruler" i], #flvbars, [class*="timebar" i]');
+    zones.forEach(function (el) {
+      if (el.__divisiSeek) return;
+      el.__divisiSeek = true;
+      el.style.cursor = 'ew-resize';
+      var dragging = false;
+      function go(ev) {
+        var b = beatsFromX(ev.clientX, el);
+        send('seek', { beats: b });
+        var ph = $('#ph');
+        if (ph && ev.clientX) ph.style.left = (b * 74 / 4) + 'px';
+      }
+      el.addEventListener('pointerdown', function (ev) { dragging = true; go(ev); try { el.setPointerCapture(ev.pointerId); } catch (e) {} });
+      el.addEventListener('pointermove', function (ev) { if (dragging) go(ev); });
+      el.addEventListener('pointerup', function () { dragging = false; });
+    });
+  }
+
+  /* ---------- 4. panneau de piste au double-clic ---------- */
+  function panel() {
+    var p = $('#divisiPanel');
+    if (p) return p;
+    p = document.createElement('div');
+    p.id = 'divisiPanel';
+    p.className = 'divisi-panel';
+    p.innerHTML = '<h4><span id="divisiPanelTitle">Piste</span><button type="button" id="divisiPanelClose">×</button></h4><div class="body" id="divisiPanelBody"></div>';
+    document.body.appendChild(p);
+    p.querySelector('#divisiPanelClose').onclick = function () { p.classList.remove('on'); };
+    return p;
+  }
+
+  function trackIndex(row) {
+    if (!row || !row.parentElement) return -1;
+    return [].indexOf.call(row.parentElement.children, row);
+  }
+
+  function openTrack(i) {
+    var p = panel(), body = p.querySelector('#divisiPanelBody');
+    var st = state();
+    var t = (st.tracks || [])[i] || { name: 'Piste ' + (i + 1) };
+    p.querySelector('#divisiPanelTitle').textContent = t.name || ('Piste ' + (i + 1));
+    var ins = t.inserts || [];
+
+    body.innerHTML =
+      '<div class="row"><span>Instrument</span><b>' + esc(t.plugin || 'aucun') + '</b></div>' +
+      '<button class="divisi-btn" id="dpIns">Ajouter un effet</button>' +
+      '<div class="ins" id="dpInsList"></div>' +
+      '<button class="divisi-btn alt" id="dpBank">Charger une banque Kontakt…</button>' +
+      '<button class="divisi-btn alt" id="dpPlugin">Charger un instrument VST3…</button>' +
+      '<div class="row"><span>Volume</span><input id="dpVol" type="range" min="0" max="100" value="' + Math.round((t.gain == null ? 1 : t.gain) * 100) + '"></div>' +
+      '<div class="row"><span>Panoramique</span><input id="dpPan" type="range" min="-100" max="100" value="' + Math.round((t.pan || 0) * 100) + '"></div>';
+
+    var list = body.querySelector('#dpInsList');
+    list.innerHTML = ins.length ? ins.map(function (x, k) {
+      return '<div class="it"><span>' + (k + 1) + '. ' + esc(x.name || 'Effet') + '</span><span>' + (x.bypass ? 'contourné' : 'actif') + '</span></div>';
+    }).join('') : '<div class="it"><span>Aucun effet</span><span>—</span></div>';
+
+    body.querySelector('#dpIns').onclick = function () { send('inserts.menu', { index: i }); };
+    body.querySelector('#dpBank').onclick = function () { send('banks.scan'); say('Choisissez la banque dans le panneau Kontakt.'); };
+    body.querySelector('#dpPlugin').onclick = function () { send('menu', { index: i }); };
+    body.querySelector('#dpVol').oninput = function () { send('gain', { index: i, value: this.value / 100 }); };
+    body.querySelector('#dpPan').oninput = function () { send('pan', { index: i, value: this.value / 100 }); };
+
+    p.classList.add('on');
+    send('select', { index: i });
+  }
+
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+
+  function bindTrackDouble() {
+    document.addEventListener('dblclick', function (e) {
+      var row = e.target.closest ? e.target.closest('#rows > *, #tracklist > *') : null;
+      if (!row) return;
+      e.preventDefault(); e.stopPropagation();
+      openTrack(trackIndex(row));
+    }, true);
+  }
+
+  /* ---------- 5. master dans le mixeur ---------- */
+  function masterStrip() {
+    var mix = $('#mix') || $('[class*="mixer" i]');
+    if (!mix || $('#divisiMaster')) return;
+    var el = document.createElement('div');
+    el.id = 'divisiMaster';
+    el.className = 'divisi-master';
+    el.innerHTML = '<div class="lab">MASTER</div><input class="fader" id="divisiMasterFader" type="range" min="0" max="100" value="85"><div class="lab" id="divisiMasterVal">-1,4 dB</div>';
+    mix.appendChild(el);
+    var f = el.querySelector('#divisiMasterFader');
+    f.oninput = function () {
+      send('master.gain', { value: this.value / 100 });
+      var db = this.value > 0 ? (20 * Math.log10(this.value / 100)).toFixed(1).replace('.', ',') : '-∞';
+      el.querySelector('#divisiMasterVal').textContent = db + ' dB';
+    };
+  }
+
+  /* ---------- 6. personnalisation ---------- */
+  function tools() {
+    var bar = $('#fbar') || $('[class*="toolbar" i]');
+    if (!bar || $('#divisiTools')) return;
+    var box = document.createElement('div');
+    box.id = 'divisiTools';
+    box.className = 'divisi-tools';
+    box.innerHTML =
+      '<button class="divisi-btn" id="dPerso" title="Personnalisation">Personnalisation</button>' +
+      '<button class="divisi-btn alt" id="dTpl" title="Templates">Templates</button>' +
+      '<button class="divisi-btn alt" id="dTrack" title="Ajouter une piste">+ Piste</button>' +
+      '<button class="divisi-btn alt" id="dScale" title="Gamme">Gamme</button>';
+    bar.appendChild(box);
+
+    box.querySelector('#dTrack').onclick = function () { send('track.add', { name: '' }); };
+    box.querySelector('#dTpl').onclick = function () { send('template.menu'); };
+    box.querySelector('#dScale').onclick = function () { openScale(); };
+    box.querySelector('#dPerso').onclick = function () { openPerso(); };
+  }
+
+  var ACCENTS = ['#415A90', '#2F6F5E', '#8A3B4A', '#6B4A8A', '#A2662A', '#1B2733'];
+
+  function openPerso() {
+    var p = panel(), body = p.querySelector('#divisiPanelBody');
+    p.querySelector('#divisiPanelTitle').textContent = 'Personnalisation';
+    body.innerHTML =
+      '<div class="row"><span>Accent</span><span id="dpAcc"></span></div>' +
+      '<div class="row"><span>Densité</span><select id="dpDens"><option value="1">Normale</option><option value=".88">Compacte</option><option value="1.12">Confort</option></select></div>' +
+      '<div class="row"><span>Mode du mixeur</span><span><button class="divisi-btn alt" id="dpN">Étroit</button> <button class="divisi-btn alt" id="dpW">Large</button></span></div>' +
+      '<button class="divisi-btn" id="dpReset">Réinitialiser l’apparence</button>';
+
+    var acc = body.querySelector('#dpAcc');
+    acc.innerHTML = ACCENTS.map(function (c) {
+      return '<button class="divisi-btn" data-c="' + c + '" style="background:' + c + ';width:22px;height:22px;padding:0;margin-left:4px"></button>';
+    }).join('');
+    $$('#dpAcc [data-c]').forEach(function (b) {
+      b.onclick = function () { applyAccent(b.getAttribute('data-c')); };
+    });
+    body.querySelector('#dpDens').onchange = function () { document.documentElement.style.setProperty('--dens', this.value); };
+    body.querySelector('#dpN').onclick = function () { setMix('narrow'); };
+    body.querySelector('#dpW').onclick = function () { setMix('wide'); };
+    body.querySelector('#dpReset').onclick = function () { applyAccent('#415A90'); setMix(''); };
+    p.classList.add('on');
+  }
+
+  function applyAccent(colour) {
+    document.documentElement.style.setProperty('--accent', colour);
+    ['--panelAccent', '--bleu', '--brand'].forEach(function (v) { document.documentElement.style.setProperty(v, colour); });
+    try { localStorage.setItem('divisi.accent', colour); } catch (e) {}
+  }
+
+  function setMix(mode) {
+    document.body.classList.remove('divisi-mix-wide', 'divisi-mix-narrow');
+    if (mode) document.body.classList.add('divisi-mix-' + mode);
+    try { localStorage.setItem('divisi.mix', mode || ''); } catch (e) {}
+  }
+
+  /* ---------- 8. zoom du piano roll seulement ---------- */
+  function bindRollZoom() {
+    var roll = $('#flscroll') || $('#flnotes') || $('[class*="pianoroll" i]') || $('[class*="piano" i]');
+    if (!roll) return;
+    var z = 1;
+    roll.addEventListener('wheel', function (e) {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault(); e.stopPropagation();
+      z = Math.min(3, Math.max(0.5, z * (e.deltaY < 0 ? 1.12 : 0.89)));
+      roll.style.setProperty('--flz', z);
+      var notes = $('#flnotes');
+      if (notes) notes.style.zoom = z;
+      var keys = $('#flkeys');
+      if (keys) keys.style.zoom = z;
+      say('Zoom piano roll ' + Math.round(z * 100) + ' %');
+    }, { passive: false });
+  }
+
+  /* ---------- 12. édition par double-clic sur la partition ---------- */
+  function bindScore() {
+    var page = $('#scpage') || $('[class*="scpage" i]');
+    if (!page) return;
+    page.addEventListener('dblclick', function (e) {
+      if (typeof window.openArt === 'function') { window.openArt(); return; }
+      var btn = $('#scadd');
+      if (btn) btn.click();
+    });
+  }
+
+  /* ---------- 15. gamme ---------- */
+  var SCALES = {
+    'Majeur': [0, 2, 4, 5, 7, 9, 11],
+    'Mineur naturel': [0, 2, 3, 5, 7, 8, 10],
+    'Mineur harmonique': [0, 2, 3, 5, 7, 8, 11],
+    'Dorien': [0, 2, 3, 5, 7, 9, 10],
+    'Mixolydien': [0, 2, 4, 5, 7, 9, 10],
+    'Pentatonique majeur': [0, 2, 4, 7, 9],
+    'Pentatonique mineur': [0, 3, 5, 7, 10]
+  };
+  var TONICS = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+
+  function openScale() {
+    var p = panel(), body = p.querySelector('#divisiPanelBody');
+    p.querySelector('#divisiPanelTitle').textContent = 'Gamme';
+    body.innerHTML =
+      '<div class="row"><span>Tonique</span><select id="scTonic">' + TONICS.map(function (t, i) { return '<option value="' + i + '">' + t + '</option>'; }).join('') + '</select></div>' +
+      '<div class="row"><span>Mode</span><select id="scMode">' + Object.keys(SCALES).map(function (k) { return '<option>' + k + '</option>'; }).join('') + '</select></div>' +
+      '<button class="divisi-btn" id="scApply">Surligner dans le piano roll</button>' +
+      '<div class="row"><span>État</span><b id="scNow">aucune</b></div>';
+    body.querySelector('#scApply').onclick = function () {
+      var tonic = +body.querySelector('#scTonic').value;
+      var mode = body.querySelector('#scMode').value;
+      var set = SCALES[mode].map(function (n) { return (tonic + n) % 12; });
+      body.querySelector('#scNow').textContent = TONICS[tonic] + ' ' + mode;
+      paintScale(set, tonic);
+      send('scale.set', { tonic: tonic, mode: mode });
+    };
+    p.classList.add('on');
+  }
+
+  function paintScale(set, tonic) {
+    $$('#flkeys > *, #flkeys [class*="key" i]').forEach(function (k, i) {
+      var pc = (11 - (i % 12) + 12) % 12;
+      k.style.background = set.indexOf(pc) >= 0 ? '#EAF3E4' : '';
+      if (pc === tonic) k.style.boxShadow = 'inset 2px 0 0 #415A90';
+    });
+  }
+
+  /* ---------- 16. aimant ---------- */
+  function bindSnap() {
+    var snapEl = $('#flsnap');
+    if (snapEl && !snapEl.__divisi) {
+      snapEl.__divisi = true;
+      snapEl.addEventListener('click', function () {
+        var on = !document.body.classList.contains('divisi-nosnap');
+        document.body.classList.toggle('divisi-nosnap', on);
+        say(on ? 'Aimant désactivé' : 'Aimant actif (1/16)');
+      }, true);
+    }
+    document.addEventListener('pointerup', function (e) {
+      if (document.body.classList.contains('divisi-nosnap')) return;
+      var n = e.target.closest ? e.target.closest('#flnotes > *, [class*="note" i]') : null;
+      if (!n) return;
+      var left = parseFloat(n.style.left || '0');
+      if (isNaN(left)) return;
+      var step = 74 / 16;
+      n.style.left = (Math.round(left / step) * step) + 'px';
+    }, true);
+  }
+
+  /* ---------- démarrage ---------- */
+  function boot() {
+    try { css(); } catch (e) {}
+    try { bindSeek(); } catch (e) {}
+    try { bindTrackDouble(); } catch (e) {}
+    try { masterStrip(); } catch (e) {}
+    try { tools(); } catch (e) {}
+    try { bindRollZoom(); } catch (e) {}
+    try { bindScore(); } catch (e) {}
+    try { bindSnap(); } catch (e) {}
+    try {
+      var a = localStorage.getItem('divisi.accent'); if (a) applyAccent(a);
+      var m = localStorage.getItem('divisi.mix'); if (m) setMix(m);
+    } catch (e) {}
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else setTimeout(boot, 80);
+  window.addEventListener('load', function () { setTimeout(boot, 200); });
+})();
