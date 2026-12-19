@@ -343,6 +343,56 @@ void Bridge::handleEvent (const juce::var& value)
     {
         exportMidi (object->getProperty ("data"));
     }
+    else if (command == "plugins.get")
+    {
+        const auto types = engine.knownPlugins.getTypes();
+        auto* root = new juce::DynamicObject();
+        juce::Array<juce::var> list;
+
+        for (int i = 0; i < types.size(); ++i)
+        {
+            const auto& d = types.getReference (i);
+            auto* item = new juce::DynamicObject();
+            item->setProperty ("i", i);
+            item->setProperty ("n", d.name);
+            item->setProperty ("ed", d.manufacturerName);
+            item->setProperty ("cat", d.category);
+            item->setProperty ("ins", d.isInstrument);
+            list.add (juce::var (item));
+        }
+
+        root->setProperty ("plugins", list);
+        root->setProperty ("selected", engine.selectedTrack);
+        auto json = juce::JSON::toString (juce::var (root), true);
+        web.evaluateJavascript ("window.__divisiPlugins && window.__divisiPlugins(" + json + ");", nullptr);
+    }
+    else if (command == "plugin.add")
+    {
+        const auto types = engine.knownPlugins.getTypes();
+
+        if (index < 0 || index >= types.size())
+            toast ("Plugin inconnu");
+        else
+        {
+            const auto d = types.getReference (index);
+            const int track = (int) object->getProperty ("track");
+
+            if (d.isInstrument)
+            {
+                engine.loadPlugin (track, d, [this] (juce::String message)
+                {
+                    toast (message);
+                    pushState();
+                });
+            }
+            else if (engine.addInsert (track, d))
+                toast (d.name + " insere sur la piste " + juce::String (track + 1));
+            else
+                toast ("Effet impossible a charger");
+
+            pushState();
+        }
+    }
     else if (command == "bank.drag")
     {
         const juce::File file (object->getProperty ("path").toString());
