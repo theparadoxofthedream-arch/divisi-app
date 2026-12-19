@@ -35,6 +35,7 @@ private:
     void toast (const juce::String&);
     void showTrackMenu (int trackIndex);
     void showInsertMenu (int trackIndex);
+    void showTemplateMenu();
     void showAudioSettings();
     void saveProject (bool saveAs);
     void openProject();
