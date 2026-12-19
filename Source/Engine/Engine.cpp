@@ -317,6 +317,25 @@ double Engine::getBeats() const
     return samples / juce::jmax (1.0, currentSampleRate) * (tempo.load() / 60.0);
 }
 
+void Engine::setBeats (double beats)
+{
+    const double seconds = juce::jmax (0.0, beats) * 60.0 / juce::jmax (1.0, tempo.load());
+    playhead = (juce::int64) (seconds * juce::jmax (1.0, currentSampleRate));
+}
+
+void Engine::setMasterGain (float gain)
+{
+    masterGain = juce::jlimit (0.0f, 2.0f, gain);
+}
+
+int Engine::addTrack (const juce::String& name)
+{
+    const int index = (int) tracks.size();
+    const auto label = name.isNotEmpty() ? name : ("Piste " + juce::String (index + 1));
+    tracks.push_back (std::make_unique<Track> (index, label, colourFor (index)));
+    return index;
+}
+
 void Engine::audioDeviceAboutToStart (juce::AudioIODevice* device)
 {
     currentSampleRate = device->getCurrentSampleRate();
@@ -368,6 +387,14 @@ void Engine::audioDeviceIOCallbackWithContext (const float* const*, int,
 
         t->buffer.applyGain (t->gain.load());
 
+        const auto pan = juce::jlimit (-1.0f, 1.0f, t->pan.load());
+
+        if (std::abs (pan) > 0.001f)
+        {
+            t->buffer.applyGain (0, 0, numSamples, juce::jmin (1.0f, 1.0f - pan));
+            t->buffer.applyGain (1, 0, numSamples, juce::jmin (1.0f, 1.0f + pan));
+        }
+
         for (int ch = 0; ch < numOutputChannels; ++ch)
             juce::FloatVectorOperations::add (outputChannelData[ch],
                                               t->buffer.getReadPointer (juce::jmin (ch, 1)),
@@ -375,6 +402,12 @@ void Engine::audioDeviceIOCallbackWithContext (const float* const*, int,
 
         t->level = t->buffer.getRMSLevel (0, 0, numSamples);
     }
+
+    const auto master = masterGain.load();
+
+    if (master < 0.999f)
+        for (int ch = 0; ch < numOutputChannels; ++ch)
+            juce::FloatVectorOperations::multiply (outputChannelData[ch], master, numSamples);
 
     if (playing.load())
         playhead += numSamples;
