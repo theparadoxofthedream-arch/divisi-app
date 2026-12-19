@@ -190,7 +190,7 @@ void sendDropFiles (HWND target, const juce::String& path)
 {
     const std::wstring wide = path.toWideCharPointer();
     const size_t bytes = sizeof (DivisiDropHeader) + (wide.size() + 2) * sizeof (wchar_t);
-    HGLOBAL memory = GlobalAlloc (GHND, bytes);
+    HGLOBAL memory = GlobalAlloc (GMEM_MOVEABLE | GMEM_SHARE | GMEM_ZEROINIT, bytes);
 
     if (memory == nullptr)
         return;
@@ -849,6 +849,7 @@ void Engine::postDropToPluginWindow (const juce::String& path)
     if (pluginWindow == nullptr)
         return;
 
+
     auto* peer = pluginWindow->getPeer();
 
     if (peer == nullptr)
@@ -856,7 +857,13 @@ void Engine::postDropToPluginWindow (const juce::String& path)
 
     auto* window = static_cast<HWND> (peer->getNativeHandle());
 
+    AllowSetForegroundWindow (ASFW_ANY);
+
     std::vector<HWND> targets { window };
+
+    if (auto* root = GetAncestor (window, GA_ROOT))
+        targets.push_back (root);
+
     EnumChildWindows (window, collectChildWindow, reinterpret_cast<LPARAM> (&targets));
 
     for (auto target : targets)
