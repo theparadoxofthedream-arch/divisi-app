@@ -343,6 +343,29 @@ void Bridge::handleEvent (const juce::var& value)
     {
         exportMidi (object->getProperty ("data"));
     }
+    else if (command == "bank.drag")
+    {
+        const juce::File file (object->getProperty ("path").toString());
+
+        if (file.existsAsFile())
+        {
+            performExternalDragDropOfFiles (juce::StringArray (file.getFullPathName()), false, this,
+                                            [this] { toast ("Depot termine"); });
+        }
+        else
+        {
+            toast ("Fichier introuvable : " + file.getFullPathName());
+        }
+    }
+    else if (command == "bank.reveal")
+    {
+        const juce::File file (object->getProperty ("path").toString());
+
+        if (file.existsAsFile())
+            file.revealToUser();
+        else
+            toast ("Fichier introuvable");
+    }
     else if (command == "notes.set")
     {
         engine.setNotes (object->getProperty ("notes"));
