@@ -786,6 +786,28 @@ void Bridge::importMidi()
                               web.evaluateJavascript ("window.__divisiMidiImport && window.__divisiMidiImport("
                                                           + payload + ");",
                                                       nullptr);
+                              const double ticksPerBeat = (double) juce::jmax (1, parsed.ticksPerQuarter);
+                              juce::Array<juce::var> noteArray;
+
+                              for (size_t ti = 0; ti < parsed.tracks.size(); ++ti)
+                              {
+                                  const int engineTrack = juce::jlimit (0, juce::jmax (0, (int) engine.tracks.size() - 1), (int) ti);
+
+                                  for (auto& n : parsed.tracks[ti].notes)
+                                  {
+                                      auto* object = new juce::DynamicObject();
+                                      object->setProperty ("track", engineTrack);
+                                      object->setProperty ("pitch", n.pitch);
+                                      object->setProperty ("start", (double) n.start / ticksPerBeat);
+                                      object->setProperty ("length", juce::jmax (0.05, (double) n.length / ticksPerBeat));
+                                      object->setProperty ("velocity", juce::jlimit (0.05, 1.0, (double) n.velocity / 127.0));
+                                      noteArray.add (juce::var (object));
+                                  }
+                              }
+
+                              engine.setNotes (juce::var (noteArray));
+                              engine.setTempo (parsed.tempo);
+                              pushState();
                               toast (juce::String ((int) parsed.tracks.size()) + " piste(s) MIDI import\u00e9e(s)");
                           });
 }
