@@ -296,7 +296,7 @@ bool writeTrack (const TrackData& track, const File& file, juce::MemoryBlock& ou
         std::vector<juce::uint8> meta { (juce::uint8) 0xff, (juce::uint8) 0x04 };
         Writer length;
         length.vlq ((juce::uint32) (int) std::strlen (utf8.getAddress()));
-        meta.insert (meta.end(), length.block.getData(), (const juce::uint8*) length.block.getData() + length.block.getSize());
+        meta.insert (meta.end(), (const juce::uint8*) length.block.getData(), (const juce::uint8*) length.block.getData() + length.block.getSize());
         const auto* p = (const juce::uint8*) utf8.getAddress();
         meta.insert (meta.end(), p, p + std::strlen (utf8.getAddress()));
         writeEvent (0, meta);
@@ -353,7 +353,7 @@ bool readFile (const juce::File& source, File& result, juce::String& error)
 
     for (int i = 0; i < trackCount && ! r.error && r.pos + 8 <= data.getSize(); ++i)
     {
-        if (std::memcmp (data.getData() + r.pos, "MTrk", 4) != 0)
+        if (std::memcmp ((const juce::uint8*) data.getData() + r.pos, "MTrk", 4) != 0)
             break;
 
         r.pos += 4;
