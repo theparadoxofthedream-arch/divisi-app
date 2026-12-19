@@ -241,6 +241,43 @@ void Bridge::handleEvent (const juce::var& value)
         engine.rewind();
         pushState();
     }
+    else if (command == "seek")
+    {
+        engine.setBeats ((double) object->getProperty ("beats"));
+        pushState();
+    }
+    else if (command == "master.gain")
+    {
+        engine.setMasterGain ((float) (double) object->getProperty ("value"));
+        pushState();
+    }
+    else if (command == "track.add")
+    {
+        engine.addTrack (object->getProperty ("name").toString());
+        pushState();
+    }
+    else if (command == "inserts.menu")
+    {
+        showInsertMenu (index);
+    }
+    else if (command == "gain")
+    {
+        if (index >= 0 && index < (int) engine.tracks.size())
+            engine.tracks[(size_t) index]->gain = (float) (double) object->getProperty ("value");
+
+        pushState();
+    }
+    else if (command == "pan")
+    {
+        if (index >= 0 && index < (int) engine.tracks.size())
+            engine.tracks[(size_t) index]->pan = (float) (double) object->getProperty ("value");
+
+        pushState();
+    }
+    else if (command == "template.menu")
+    {
+        showTemplateMenu();
+    }
     else if (command == "tempo")
     {
         engine.setTempo ((double) object->getProperty ("value"));
@@ -501,6 +538,80 @@ void Bridge::showInsertMenu (int trackIndex)
 
                              pushState();
                          });
+}
+
+void Bridge::showTemplateMenu()
+{
+    auto dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                   .getChildFile ("Divisi")
+                   .getChildFile ("Templates");
+    dir.createDirectory();
+
+    juce::PopupMenu menu;
+    menu.addItem (1, "Enregistrer ce projet comme template...");
+
+    juce::Array<juce::File> files;
+
+    for (const auto& entry : juce::RangedDirectoryIterator (dir, false, "*.divisi"))
+        files.add (entry.getFile());
+
+    menu.addSeparator();
+
+    if (files.isEmpty())
+        menu.addItem (2, "Aucun template enregistre", false, false);
+
+    for (int i = 0; i < files.size(); ++i)
+        menu.addItem (100 + i, files[i].getFileNameWithoutExtension());
+
+    juce::Component::SafePointer<Bridge> safe (this);
+    auto snapshot = files;
+
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
+                        [safe, dir, snapshot] (int result) mutable
+    {
+        if (safe == nullptr || result == 0)
+            return;
+
+        if (result == 1)
+        {
+            safe->chooser = std::make_unique<juce::FileChooser> ("Nom du template",
+                                                                 dir.getChildFile ("Mon template.divisi"),
+                                                                 "*.divisi");
+
+            safe->chooser->launchAsync (juce::FileBrowserComponent::saveMode
+                                            | juce::FileBrowserComponent::canSelectFiles,
+                                        [safe] (const juce::FileChooser& fc)
+            {
+                if (safe == nullptr)
+                    return;
+
+                auto file = fc.getResult();
+
+                if (file == juce::File())
+                    return;
+
+                file = file.withFileExtension (".divisi");
+                file.replaceWithText (juce::JSON::toString (juce::var (safe->engine.toVar()), true));
+                safe->toast ("Template enregistre : " + file.getFileNameWithoutExtension());
+            });
+
+            return;
+        }
+
+        const int which = result - 100;
+
+        if (which >= 0 && which < snapshot.size())
+        {
+            auto parsed = juce::JSON::parse (snapshot[which].loadFileAsString());
+
+            if (parsed.isObject())
+            {
+                safe->engine.fromVar (parsed);
+                safe->pushState();
+                safe->toast ("Template charge : " + snapshot[which].getFileNameWithoutExtension());
+            }
+        }
+    });
 }
 
 void Bridge::showAudioSettings()
