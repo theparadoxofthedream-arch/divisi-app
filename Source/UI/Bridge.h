@@ -8,6 +8,7 @@ namespace divisi
 {
 /** Hosts the exact Cloudflare page in a WebView and bridges it to the engine. */
 class Bridge : public juce::Component,
+               public juce::DragAndDropContainer,
                private juce::Timer
 {
 public:
