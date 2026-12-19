@@ -38,6 +38,8 @@ private:
     void showAudioSettings();
     void saveProject (bool saveAs);
     void openProject();
+    void importMidi();
+    void exportMidi (const juce::var&);
     void timerCallback() override;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Bridge)
