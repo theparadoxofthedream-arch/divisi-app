@@ -56,6 +56,9 @@
       playBtn.classList.toggle('on', !!state.playing);
     }
 
+    var recBtn = document.getElementById('dRec');
+    if (recBtn) recBtn.classList.toggle('on', !!state.recording);
+
     var ph = document.getElementById('ph');
     if (ph) {
       var bar = Math.max(0, (state.ticks || 0) / 16);
@@ -454,12 +457,19 @@
     box.id = 'divisiTools';
     box.className = 'divisi-tools';
     box.innerHTML =
+      '<button class="divisi-btn" id="dRec" title="Enregistrement">● Rec</button>' +
+      '<button class="divisi-btn alt" id="dWav" title="Exporter l’audio">WAV</button>' +
       '<button class="divisi-btn" id="dPerso" title="Personnalisation">Personnalisation</button>' +
       '<button class="divisi-btn alt" id="dTpl" title="Templates">Templates</button>' +
       '<button class="divisi-btn alt" id="dTrack" title="Ajouter une piste">+ Piste</button>' +
       '<button class="divisi-btn alt" id="dScale" title="Gamme">Gamme</button>';
     bar.appendChild(box);
 
+    box.querySelector('#dRec').onclick = function () {
+      send('record');
+      this.classList.toggle('on');
+    };
+    box.querySelector('#dWav').onclick = function () { send('export.wav'); };
     box.querySelector('#dTrack').onclick = function () { send('track.add', { name: '' }); };
     box.querySelector('#dTpl').onclick = function () { send('template.menu'); };
     box.querySelector('#dScale').onclick = function () { openScale(); };
@@ -592,6 +602,58 @@
       n.style.left = (Math.round(left / step) * step) + 'px';
     }, true);
   }
+
+  /* ---------- arrangement : la page envoie ses notes au moteur ---------- */
+  var noteTrack = {};
+  var lastNotesJson = '';
+
+  function pushNotes() {
+    try {
+      if (!window.DIVPR || typeof window.DIVPR.list !== 'function') return;
+
+      var st = state();
+      var selected = st.selected || 0;
+      var list = window.DIVPR.list() || [];
+      var out = [];
+
+      for (var i = 0; i < list.length; i++) {
+        var n = list[i];
+        var key = n.p + ':' + n.t + ':' + n.d;
+        if (noteTrack[key] === undefined) noteTrack[key] = selected;
+
+        out.push({
+          track: noteTrack[key],
+          pitch: n.p,
+          start: n.t,
+          length: Math.max(0.05, n.d || 1),
+          velocity: 0.8
+        });
+      }
+
+      var js = JSON.stringify(out);
+      if (js === lastNotesJson) return;
+      lastNotesJson = js;
+      send('notes.set', { notes: out });
+    } catch (e) {}
+  }
+
+  setInterval(pushNotes, 700);
+
+  /* ---------- enregistrer / exporter ---------- */
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest ? e.target.closest('button[title]') : null;
+    if (!b) return;
+
+    var t = b.getAttribute('title') || '';
+
+    if (t.indexOf('Exporter l') === 0 && t.indexOf('audio') > 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      send('export.wav');
+    }
+  }, true);
+
+  window.__divisiToggleRecord = function () { send('record'); };
 
   /* ---------- démarrage ---------- */
   function boot() {
