@@ -1,6 +1,6 @@
-/* Divisi — pont entre l'interface (page exacte) et le moteur natif.
-   Aucun élément visuel n'est ajouté : le script ne fait que brancher les
-   commandes existantes et écrire le temps / l'état de lecture. */
+/* Divisi â pont entre l'interface (page exacte) et le moteur natif.
+   Aucun Ã©lÃ©ment visuel n'est ajoutÃ© : le script ne fait que brancher les
+   commandes existantes et Ã©crire le temps / l'Ã©tat de lecture. */
 (function () {
   var B = window.__JUCE__ && window.__JUCE__.backend;
 
@@ -20,6 +20,18 @@
   }
 
   /* -------- transport : le moteur remplace le minuteur de la maquette -------- */
+  /* ---- MIDI : le fichier est lu et ecrit par le moteur, la page recoit les notes ---- */
+  window.__divisiMidi = null;
+  window.__divisiMidiImport = function (data) {
+    window.__divisiMidi = data || null;
+    try {
+      if (typeof window.onDivisiMidiImport === 'function') window.onDivisiMidiImport(window.__divisiMidi);
+      else window.dispatchEvent(new CustomEvent('divisi:midi-import', { detail: window.__divisiMidi }));
+    } catch (e) {}
+  };
+  window.importMidi = function () { send('midi.import'); };
+  window.exportMidi = function (data) { send('midi.export', { data: data || window.__divisiMidi }); };
+
   window.togglePlay = function () { send('play'); };
   window.stop = function () { send('stop'); };
   window.rewind = function () { send('rewind'); };
@@ -62,7 +74,7 @@
     setTimeout(function () { el.classList.remove('on'); }, 2600);
   };
 
-  /* -------- piste sélectionnée et menu instrument -------- */
+  /* -------- piste sÃ©lectionnÃ©e et menu instrument -------- */
   function rowIndex(row) {
     if (!row || !row.parentElement) return -1;
     return Array.prototype.indexOf.call(row.parentElement.children, row);
@@ -103,8 +115,8 @@
   }, true);
 
   /* ============================================================
-     BANQUES — les bibliothèques réelles remplacent la maquette.
-     Même balisage, mêmes classes : seules les données changent.
+     BANQUES â les bibliothÃ¨ques rÃ©elles remplacent la maquette.
+     MÃªme balisage, mÃªmes classes : seules les donnÃ©es changent.
      ============================================================ */
   var DBANKS = null;
   var banksPushes = 0;
@@ -152,7 +164,7 @@
     var libs = DBANKS ? (DBANKS.libraries || []) : null;
 
     if (!libs || (libs.length === 0 && banksPushes < 2)) {
-      list.innerHTML = '<div class="bkl"><span class="nm">Lecture des bibliothèques<i>registre de Kontakt</i></span></div>';
+      list.innerHTML = '<div class="bkl"><span class="nm">Lecture des bibliothÃ¨ques<i>registre de Kontakt</i></span></div>';
       return;
     }
 
@@ -160,14 +172,14 @@
     if (count) count.textContent = libs.length;
 
     if (!libs.length) {
-      list.innerHTML = '<div class="bkl"><span class="nm">Aucune bibliothèque<i>installez une banque dans Kontakt</i></span></div>';
+      list.innerHTML = '<div class="bkl"><span class="nm">Aucune bibliothÃ¨que<i>installez une banque dans Kontakt</i></span></div>';
       var head0 = document.getElementById('bkhead');
-      if (head0) head0.textContent = 'Kontakt · 0';
+      if (head0) head0.textContent = 'Kontakt Â· 0';
       var table0 = document.getElementById('bktabwrap');
       if (table0) table0.innerHTML = '';
       var det0 = document.getElementById('bkdet');
       if (det0) {
-        det0.innerHTML = '<h3>Aucune banque</h3><div class="sub">Divisi lit les bibliothèques installées dans Kontakt, pas des exemples.</div>' +
+        det0.innerHTML = '<h3>Aucune banque</h3><div class="sub">Divisi lit les bibliothÃ¨ques installÃ©es dans Kontakt, pas des exemples.</div>' +
           '<button class="bkbtn" id="bkrescan" style="width:100%;padding:6px">Rescanner les dossiers</button>';
         var again = document.getElementById('bkrescan');
         if (again) again.onclick = function () { send('banks.scan'); };
@@ -191,17 +203,17 @@
     });
 
     var head = document.getElementById('bkhead');
-    if (head) head.textContent = lib.eng + ' · ' + instruments.length;
+    if (head) head.textContent = lib.eng + ' Â· ' + instruments.length;
 
     var table = document.getElementById('bktabwrap');
     if (table) {
-      table.innerHTML = '<table class="bktab"><thead><tr><th>Instrument</th><th>Art.</th><th>Taille</th><th>État</th><th></th></tr></thead><tbody>' +
+      table.innerHTML = '<table class="bktab"><thead><tr><th>Instrument</th><th>Art.</th><th>Taille</th><th>Ãtat</th><th></th></tr></thead><tbody>' +
         filtered.map(function (o) {
           var x = o.x, i = o.i;
           var done = loadedPaths[x.path] || x.loaded;
           return '<tr class="bkrow' + (bk.ins === i ? ' on' : '') + '" data-i="' + i + '">' +
             '<td class="nmc">' + esc(x.name) + '</td><td>' + esc(x.art) + '</td><td>' + esc(x.size) + '</td>' +
-            '<td>' + (done ? '<span class="badge ok">chargé</span>' : '<span class="badge">sur disque</span>') + '</td>' +
+            '<td>' + (done ? '<span class="badge ok">chargÃ©</span>' : '<span class="badge">sur disque</span>') + '</td>' +
             '<td><button class="bkbtn" data-load="' + i + '">Charger</button></td></tr>';
         }).join('') + '</tbody></table>';
     }
@@ -211,7 +223,7 @@
 
     if (detail && current) {
       detail.innerHTML =
-        '<h3>' + esc(current.name) + '</h3><div class="sub">' + esc(lib.ed) + ' · ' + esc(lib.n) + '</div>' +
+        '<h3>' + esc(current.name) + '</h3><div class="sub">' + esc(lib.ed) + ' Â· ' + esc(lib.n) + '</div>' +
         '<div class="kv2"><span>Moteur</span><span>' + esc(lib.eng) + '</span></div>' +
         '<div class="kv2"><span>Articulations</span><span>' + esc(current.art) + '</span></div>' +
         '<div class="kv2"><span>Taille</span><span>' + esc(current.size) + '</span></div>' +
@@ -219,8 +231,8 @@
         '<div class="kv2"><span>Pupitre cible</span><select id="bktgt">' + trackOptions(bk.target) + '</select></div>' +
         '<div class="bkpath">' + esc(current.path) + '</div>' +
         '<button class="bkbtn go" id="bkload" style="width:100%;padding:6px">Charger dans le pupitre</button>' +
-        '<button class="bkbtn" id="bknew" style="width:100%;margin-top:5px">Charger et créer une piste</button>' +
-        '<div class="bkfoot">Le fichier .nki est déposé dans Kontakt, comme un glisser-déposer.</div>';
+        '<button class="bkbtn" id="bknew" style="width:100%;margin-top:5px">Charger et crÃ©er une piste</button>' +
+        '<div class="bkfoot">Le fichier .nki est dÃ©posÃ© dans Kontakt, comme un glisser-dÃ©poser.</div>';
     }
 
     Array.prototype.forEach.call(list.querySelectorAll('[data-b]'), function (el) {
@@ -267,7 +279,7 @@
 
     pendingPath = ins.path;
     send('bank.load', { path: ins.path, track: window.BKD.target || 0 });
-    window.__divisiToast('Envoi de « ' + ins.name + ' » à Kontakt…');
+    window.__divisiToast('Envoi de Â« ' + ins.name + ' Â» Ã  Kontaktâ¦');
   };
 
   document.addEventListener('click', function (e) {
@@ -275,7 +287,7 @@
     if (e.target.closest('#bkscan')) send('banks.scan');
   }, true);
 
-  /* -------- démarrage -------- */
+  /* -------- dÃ©marrage -------- */
   function boot() { send('ready'); }
 
   if (document.readyState === 'complete' || document.readyState === 'interactive') setTimeout(boot, 60);
