@@ -94,6 +94,10 @@ public:
 
     double getBeats() const;
     void setTempo (double newTempo);
+    void setBeats (double beats);
+    void setMasterGain (float gain);
+    float getMasterGain() const { return masterGain.load(); }
+    int addTrack (const juce::String& name);
     double getTempo() const { return tempo.load(); }
 
     std::vector<std::unique_ptr<Track>> tracks;
@@ -138,6 +142,7 @@ private:
     std::atomic<bool> playing { false };
     std::atomic<double> tempo { 140.0 };
     std::atomic<juce::int64> playhead { 0 };
+    std::atomic<float> masterGain { 0.85f };
     double currentSampleRate = 48000.0;
     int currentBlockSize = 512;
     std::unique_ptr<juce::Component> pluginWindow;
