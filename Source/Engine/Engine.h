@@ -101,6 +101,27 @@ public:
     double getTempo() const { return tempo.load(); }
 
     std::vector<std::unique_ptr<Track>> tracks;
+
+    // --- notes of the arrangement, shared by playback, recording and export ---
+    struct SeqNote
+    {
+        int track = 0;
+        int pitch = 60;
+        double start = 0.0;     // in beats
+        double length = 1.0;    // in beats
+        float velocity = 0.8f;
+    };
+
+    void setNotes (const juce::var& list);
+    juce::var getNotes() const;
+    double lengthInBeats() const;
+
+    void startRecording();
+    void stopRecording();
+    bool isRecording() const { return recording.load(); }
+
+    /** Renders the arrangement to a 24-bit stereo WAV without touching the audio device. */
+    bool exportWav (const juce::File& target, juce::String& error);
     int selectedTrack = 0;
     juce::MidiKeyboardState keyboard;
 
@@ -143,6 +164,17 @@ private:
     std::atomic<double> tempo { 140.0 };
     std::atomic<juce::int64> playhead { 0 };
     std::atomic<float> masterGain { 0.85f };
+    std::atomic<bool> recording { false };
+    std::atomic<bool> panicPending { false };
+
+    juce::CriticalSection noteLock;
+    std::vector<SeqNote> notes;
+    int recordPitch = -1;
+    double recordStart = 0.0;
+    juce::AudioBuffer<float> mixBuffer;
+
+    void renderBlock (juce::AudioBuffer<float>& mix, int numSamples);
+    void buildMidiFor (int trackIndex, double startBeat, double endBeat, int numSamples, juce::MidiBuffer& out);
     double currentSampleRate = 48000.0;
     int currentBlockSize = 512;
     std::unique_ptr<juce::Component> pluginWindow;
@@ -152,6 +184,8 @@ private:
     void preparePlugins();
     void engineLoadPluginWithState (int trackIndex, const juce::PluginDescription&, const juce::String& state);
     void postDropToPluginWindow (const juce::String& path);
+    void dropBankWithRetries (const juce::String& path, int attemptsLeft);
+    void focusPluginWindow();
 
     void audioDeviceIOCallbackWithContext (const float* const*, int, float* const*, int, int,
                                            const juce::AudioIODeviceCallbackContext&) override;
