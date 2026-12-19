@@ -234,6 +234,8 @@
         '<div class="kv2"><span>Pupitre cible</span><select id="bktgt">' + trackOptions(bk.target) + '</select></div>' +
         '<div class="bkpath">' + esc(current.path) + '</div>' +
         '<button class="bkbtn go" id="bkload" style="width:100%;padding:6px">Charger dans le pupitre</button>' +
+        '<button class="bkbtn" id="bkdrag" style="width:100%;margin-top:5px">Glisser le fichier dans Kontakt</button>' +
+        '<button class="bkbtn" id="bkrev" style="width:100%;margin-top:5px">Montrer le fichier</button>' +
         '<button class="bkbtn" id="bknew" style="width:100%;margin-top:5px">Charger et crÃ©er une piste</button>' +
         '<div class="bkfoot">Le fichier .nki est dÃ©posÃ© dans Kontakt, comme un glisser-dÃ©poser.</div>';
     }
@@ -259,6 +261,21 @@
 
     var load = document.getElementById('bkload');
     if (load) load.onclick = function () { window.loadBank(bk.ins); };
+
+    var drag = document.getElementById('bkdrag');
+    if (drag) drag.onclick = function () {
+      var i = (DBANKS.libraries[bk.bank].ins || [])[bk.ins];
+      if (!i) return;
+      send('bank.drag', { path: i.path });
+      window.__divisiToast('Glissez le fichier sur la fenêtre de Kontakt, puis relâchez.');
+    };
+
+    var rev = document.getElementById('bkrev');
+    if (rev) rev.onclick = function () {
+      var i = (DBANKS.libraries[bk.bank].ins || [])[bk.ins];
+      if (!i) return;
+      send('bank.reveal', { path: i.path });
+    };
 
     var create = document.getElementById('bknew');
     if (create) create.onclick = function () {
