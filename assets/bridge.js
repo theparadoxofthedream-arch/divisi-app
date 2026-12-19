@@ -479,7 +479,8 @@
       '<button class="divisi-btn" id="dPerso" title="Personnalisation">Personnalisation</button>' +
       '<button class="divisi-btn alt" id="dTpl" title="Templates">Templates</button>' +
       '<button class="divisi-btn alt" id="dTrack" title="Ajouter une piste">+ Piste</button>' +
-      '<button class="divisi-btn alt" id="dScale" title="Gamme">Gamme</button>';
+      '<button class="divisi-btn alt" id="dScale" title="Gamme">Gamme</button>' +
+      '<button class="divisi-btn alt" id="dPlug" title="Plugins VST3">Plugins</button>';
     bar.appendChild(box);
 
     box.querySelector('#dRec').onclick = function () {
@@ -491,7 +492,59 @@
     box.querySelector('#dTpl').onclick = function () { send('template.menu'); };
     box.querySelector('#dScale').onclick = function () { openScale(); };
     box.querySelector('#dPerso').onclick = function () { openPerso(); };
+    box.querySelector('#dPlug').onclick = function () { openPlugins(); };
   }
+
+  /* ---------- 6b. analyseur de plugins (VST3) ---------- */
+  var DPLUG = { list: [], selected: 0 };
+
+  function openPlugins() {
+    var p = panel(), body = p.querySelector('#divisiPanelBody');
+    p.querySelector('#divisiPanelTitle').textContent = 'Plugins VST3';
+    body.innerHTML =
+      '<input id="dpq" placeholder="Filtrer…" style="width:100%;padding:5px;margin-bottom:6px;border:1px solid #9AA8BC;border-radius:3px">' +
+      '<div class="row"><span>Sur la piste</span><b id="dpt">—</b></div>' +
+      '<button class="divisi-btn" id="dpscan">Réanalyser les VST3</button>' +
+      '<div id="dplist" style="max-height:240px;overflow:auto;margin-top:6px"></div>';
+    body.querySelector('#dpscan').onclick = function () { send('scan'); send('plugins.get'); };
+    body.querySelector('#dpq').oninput = renderPlugins;
+    p.classList.add('on');
+    send('plugins.get');
+    renderPlugins();
+  }
+
+  function renderPlugins() {
+    var box = document.getElementById('dplist');
+    if (!box) return;
+    var q = (document.getElementById('dpq') || {}).value || '';
+    q = q.toLowerCase();
+    var rows = DPLUG.list.filter(function (p) {
+      return !q || (p.n + ' ' + p.ed + ' ' + p.cat).toLowerCase().indexOf(q) >= 0;
+    });
+    var tt = document.getElementById('dpt');
+    if (tt) tt.textContent = 'piste ' + (DPLUG.selected + 1);
+
+    if (!rows.length) { box.innerHTML = '<div style="padding:6px;opacity:.6">Aucun VST3 — clique Réanalyser</div>'; return; }
+
+    box.innerHTML = rows.map(function (p) {
+      return '<div class="dprow" data-i="' + p.i + '" style="padding:4px 6px;border-bottom:1px solid #D6DEE8;cursor:pointer">' +
+             '<b>' + p.n + '</b><br><span style="font-size:11px;opacity:.7">' + p.ed + ' · ' + (p.ins ? 'instrument' : 'effet') + '</span></div>';
+    }).join('');
+
+    Array.prototype.forEach.call(box.querySelectorAll('.dprow'), function (r) {
+      r.onclick = function () {
+        send('plugin.add', { index: +this.getAttribute('data-i'), track: DPLUG.selected });
+        say('Chargement…');
+      };
+    });
+  }
+
+  window.__divisiPlugins = function (data) {
+    if (!data) return;
+    DPLUG.list = data.plugins || [];
+    DPLUG.selected = data.selected || 0;
+    renderPlugins();
+  };
 
   var ACCENTS = ['#415A90', '#2F6F5E', '#8A3B4A', '#6B4A8A', '#A2662A', '#1B2733'];
 
