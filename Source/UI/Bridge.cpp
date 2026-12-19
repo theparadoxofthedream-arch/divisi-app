@@ -1,6 +1,7 @@
 #include "Bridge.h"
 
 #include "BinaryData.h"
+#include "../Midi/MidiFile.h"
 
 namespace divisi
 {
@@ -295,6 +296,14 @@ void Bridge::handleEvent (const juce::var& value)
     {
         openProject();
     }
+    else if (command == "midi.import")
+    {
+        importMidi();
+    }
+    else if (command == "midi.export")
+    {
+        exportMidi (object->getProperty ("data"));
+    }
     else if (command == "note")
     {
         const int note = (int) object->getProperty ("note");
@@ -320,11 +329,11 @@ void Bridge::showTrackMenu (int trackIndex)
 
         menuPlugins.push_back (description);
         instruments.addItem ((int) menuPlugins.size(),
-                             description.manufacturerName + " — " + description.name);
+                             description.manufacturerName + " â " + description.name);
     }
 
     if (instruments.getNumItems() == 0)
-        instruments.addItem (-1, "Aucun VST3 détecté — réanalyser", false, false);
+        instruments.addItem (-1, "Aucun VST3 dÃ©tectÃ© â rÃ©analyser", false, false);
 
     menu.addSectionHeader (engine.tracks[(size_t) trackIndex]->name);
     menu.addSubMenu ("Instrument (VST3)", instruments);
@@ -342,14 +351,14 @@ void Bridge::showTrackMenu (int trackIndex)
 
         menuEffects.push_back (description);
         effects.addItem (1000 + (int) menuEffects.size(),
-                         description.manufacturerName + " — " + description.name);
+                         description.manufacturerName + " â " + description.name);
     }
 
     if (effects.getNumItems() == 0)
-        effects.addItem (-1, "Aucun effet VST3 détecté", false, false);
+        effects.addItem (-1, "Aucun effet VST3 dÃ©tectÃ©", false, false);
 
     menu.addSubMenu ("Effets (VST3)", effects);
-    menu.addItem (902, "Chaîne d'effets…", engine.tracks[(size_t) trackIndex]->inserts.size() > 0);
+    menu.addItem (902, "ChaÃ®ne d'effetsâ¦", engine.tracks[(size_t) trackIndex]->inserts.size() > 0);
 
     const int section = Engine::sectionOf (trackIndex);
     bool sectionLoaded = false;
@@ -358,10 +367,10 @@ void Bridge::showTrackMenu (int trackIndex)
         if (Engine::sectionOf (track->index) == section && track->hasPlugin())
             sectionLoaded = true;
 
-    menu.addItem (920, juce::String (sectionLoaded ? "Décharger la section " : "Recharger la section ")
+    menu.addItem (920, juce::String (sectionLoaded ? "DÃ©charger la section " : "Recharger la section ")
                         + Engine::sectionName (section));
-    menu.addItem (910, "Réanalyser les VST3");
-    menu.addItem (911, "Réglages audio…");
+    menu.addItem (910, "RÃ©analyser les VST3");
+    menu.addItem (911, "RÃ©glages audioâ¦");
 
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&web)
                                                     .withParentComponent (this),
@@ -394,9 +403,9 @@ void Bridge::showTrackMenu (int trackIndex)
                                 const auto description = menuEffects[(size_t) (result - 1001)];
 
                                 if (engine.addInsert (trackIndex, description))
-                                    toast (description.name + " ajouté sur " + engine.tracks[(size_t) trackIndex]->name);
+                                    toast (description.name + " ajoutÃ© sur " + engine.tracks[(size_t) trackIndex]->name);
                                 else
-                                    toast ("Effet impossible à charger");
+                                    toast ("Effet impossible Ã  charger");
 
                                 pushState();
                             }
@@ -416,7 +425,7 @@ void Bridge::showTrackMenu (int trackIndex)
                                 if (loaded)
                                 {
                                     engine.unloadSection (section);
-                                    toast ("Section " + Engine::sectionName (section) + " déchargée");
+                                    toast ("Section " + Engine::sectionName (section) + " dÃ©chargÃ©e");
                                 }
                                 else
                                 {
@@ -453,13 +462,13 @@ void Bridge::showInsertMenu (int trackIndex)
 
         juce::PopupMenu slotMenu;
         slotMenu.addItem (2000 + i * 10 + 1, "Ouvrir l'interface");
-        slotMenu.addItem (2000 + i * 10 + 2, slot->bypass ? "Réactiver" : "Contourner");
+        slotMenu.addItem (2000 + i * 10 + 2, slot->bypass ? "RÃ©activer" : "Contourner");
         slotMenu.addItem (2000 + i * 10 + 3, "Monter", i > 0);
         slotMenu.addItem (2000 + i * 10 + 4, "Descendre", i < (int) track.inserts.size() - 1);
         slotMenu.addItem (2000 + i * 10 + 5, "Retirer");
 
         chain.addSubMenu (juce::String (i + 1) + ". " + slot->displayName()
-                              + (slot->bypass ? " (contourné)" : juce::String()), slotMenu);
+                              + (slot->bypass ? " (contournÃ©)" : juce::String()), slotMenu);
     }
 
     if (chain.getNumItems() == 0)
@@ -503,7 +512,7 @@ void Bridge::showAudioSettings()
 
     juce::DialogWindow::LaunchOptions options;
     options.content.setOwned (selector.release());
-    options.dialogTitle = "Réglages audio";
+    options.dialogTitle = "RÃ©glages audio";
     options.dialogBackgroundColour = juce::Colour (0xff001942);
     options.escapeKeyTriggersCloseButton = true;
     options.useNativeTitleBar = true;
@@ -517,7 +526,7 @@ void Bridge::saveProject (bool saveAs)
     if (! saveAs && currentProject != juce::File())
     {
         currentProject.replaceWithText (juce::JSON::toString (engine.toVar(), true));
-        toast ("Projet enregistré");
+        toast ("Projet enregistrÃ©");
         return;
     }
 
@@ -538,7 +547,7 @@ void Bridge::saveProject (bool saveAs)
 
                               currentProject = file.withFileExtension (".divisi");
                               currentProject.replaceWithText (juce::JSON::toString (engine.toVar(), true));
-                              toast ("Projet enregistré");
+                              toast ("Projet enregistrÃ©");
                           });
 }
 
@@ -564,7 +573,7 @@ void Bridge::openProject()
                               sections.addItem (3, "Bois seulement");
                               sections.addItem (4, "Cuivres seulement");
                               sections.addItem (5, "Percussions seulement");
-                              sections.addItem (6, "Structure seule — rien n'est chargé");
+                              sections.addItem (6, "Structure seule â rien n'est chargÃ©");
 
                               sections.showMenuAsync (juce::PopupMenu::Options()
                                                           .withTargetComponent (&web)
@@ -584,9 +593,70 @@ void Bridge::openProject()
                                                           engine.fromVarSelective (juce::JSON::parse (file.loadFileAsString()),
                                                                                    load);
                                                           pushState();
-                                                          toast (choice == 6 ? "Structure chargée, instruments vides"
+                                                          toast (choice == 6 ? "Structure chargÃ©e, instruments vides"
                                                                              : "Projet ouvert");
                                                       });
+                          });
+}
+
+void Bridge::importMidi()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Importer un fichier MIDI",
+                                                   juce::File::getSpecialLocation (juce::File::userMusicDirectory),
+                                                   "*.mid;*.midi");
+    chooser->launchAsync (juce::FileBrowserComponent::openMode
+                              | juce::FileBrowserComponent::canSelectFiles,
+                          [this] (const juce::FileChooser& fc)
+                          {
+                              auto file = fc.getResult();
+                              if (! file.existsAsFile())
+                                  return;
+
+                              midi::File parsed;
+                              juce::String error;
+
+                              if (! midi::readFile (file, parsed, error))
+                              {
+                                  toast ("MIDI illisible : " + error);
+                                  return;
+                              }
+
+                              const auto payload = juce::JSON::toString (midi::toVar (parsed), true);
+                              web.evaluateJavascript ("window.__divisiMidiImport && window.__divisiMidiImport("
+                                                          + payload + ");",
+                                                      nullptr);
+                              toast (juce::String ((int) parsed.tracks.size()) + " piste(s) MIDI import\u00e9e(s)");
+                          });
+}
+
+void Bridge::exportMidi (const juce::var& data)
+{
+    midi::File parsed;
+    juce::String error;
+
+    if (! midi::fromVar (data, parsed, error))
+    {
+        toast ("Export MIDI impossible : " + error);
+        return;
+    }
+
+    chooser = std::make_unique<juce::FileChooser> ("Exporter en MIDI",
+        juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Divisi.mid"),
+        "*.mid");
+    chooser->launchAsync (juce::FileBrowserComponent::saveMode
+                              | juce::FileBrowserComponent::canSelectFiles
+                              | juce::FileBrowserComponent::warnAboutOverwriting,
+                          [this, parsed] (const juce::FileChooser& fc)
+                          {
+                              auto file = fc.getResult();
+                              if (file == juce::File())
+                                  return;
+
+                              juce::String writeError;
+                              if (midi::writeFile (file.withFileExtension (".mid"), parsed, writeError))
+                                  toast ("MIDI export\u00e9");
+                              else
+                                  toast ("Ecriture impossible : " + writeError);
                           });
 }
 }
