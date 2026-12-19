@@ -1,5 +1,7 @@
 #include "Engine.h"
 
+#include <juce_audio_formats/juce_audio_formats.h>
+
 #if JUCE_WINDOWS
  #include <windows.h>
 #endif
@@ -302,7 +304,7 @@ void Engine::preparePlugins()
 }
 
 void Engine::startPlayback()  { playing = true; }
-void Engine::stopPlayback()   { playing = false; }
+void Engine::stopPlayback()   { playing = false; panicPending = true; }
 void Engine::togglePlayback() { playing = ! playing.load(); }
 void Engine::rewind()         { playhead = 0; }
 
@@ -357,64 +359,288 @@ void Engine::audioDeviceIOCallbackWithContext (const float* const*, int,
     for (int ch = 0; ch < numOutputChannels; ++ch)
         juce::FloatVectorOperations::clear (outputChannelData[ch], numSamples);
 
-    juce::MidiBuffer midi;
-    keyboard.processNextMidiBuffer (midi, 0, numSamples, true);
+    if (numSamples <= 0)
+        return;
 
-    const bool anySolo = std::any_of (tracks.begin(), tracks.end(),
-                                      [] (auto& t) { return t->solo.load(); });
+    mixBuffer.setSize (juce::jmax (2, numOutputChannels), numSamples, false, false, true);
+    renderBlock (mixBuffer, numSamples);
 
-    for (auto& t : tracks)
-    {
-        auto* processor = t->plugin.get();
-
-        if (processor == nullptr || t->mute.load() || (anySolo && ! t->solo.load()))
-            continue;
-
-        t->buffer.setSize (2, numSamples, false, false, true);
-        t->buffer.clear();
-
-        juce::MidiBuffer trackMidi (midi);
-        processor->processBlock (t->buffer, trackMidi);
-
-        for (auto& slot : t->inserts)
-        {
-            if (slot == nullptr || slot->plugin == nullptr || slot->bypass)
-                continue;
-
-            juce::MidiBuffer insertMidi;
-            slot->plugin->processBlock (t->buffer, insertMidi);
-        }
-
-        t->buffer.applyGain (t->gain.load());
-
-        const auto pan = juce::jlimit (-1.0f, 1.0f, t->pan.load());
-
-        if (std::abs (pan) > 0.001f)
-        {
-            t->buffer.applyGain (0, 0, numSamples, juce::jmin (1.0f, 1.0f - pan));
-            t->buffer.applyGain (1, 0, numSamples, juce::jmin (1.0f, 1.0f + pan));
-        }
-
-        for (int ch = 0; ch < numOutputChannels; ++ch)
-            juce::FloatVectorOperations::add (outputChannelData[ch],
-                                              t->buffer.getReadPointer (juce::jmin (ch, 1)),
-                                              numSamples);
-
-        t->level = t->buffer.getRMSLevel (0, 0, numSamples);
-    }
-
-    const auto master = masterGain.load();
-
-    if (master < 0.999f)
-        for (int ch = 0; ch < numOutputChannels; ++ch)
-            juce::FloatVectorOperations::multiply (outputChannelData[ch], master, numSamples);
+    for (int ch = 0; ch < numOutputChannels; ++ch)
+        juce::FloatVectorOperations::copy (outputChannelData[ch],
+                                           mixBuffer.getReadPointer (juce::jmin (ch, mixBuffer.getNumChannels() - 1)),
+                                           numSamples);
 
     if (playing.load())
         playhead += numSamples;
 }
 
+void Engine::renderBlock (juce::AudioBuffer<float>& mix, int numSamples)
+{
+    mix.clear();
+
+    const double startBeat = getBeats();
+    const double beatsPerBlock = (double) numSamples * tempo.load()
+                                     / (60.0 * juce::jmax (1.0, currentSampleRate));
+    const double endBeat = startBeat + beatsPerBlock;
+    const bool panic = panicPending.exchange (false);
+
+    const bool anySolo = std::any_of (tracks.begin(), tracks.end(),
+                                      [] (auto& t) { return t->solo.load(); });
+
+    juce::MidiBuffer keyboardMidi;
+    keyboard.processNextMidiBuffer (keyboardMidi, 0, numSamples, true);
+
+    for (int ti = 0; ti < (int) tracks.size(); ++ti)
+    {
+        auto& t = *tracks[(size_t) ti];
+        auto* processor = t.plugin.get();
+
+        if (processor == nullptr || t.mute.load() || (anySolo && ! t.solo.load()))
+            continue;
+
+        juce::MidiBuffer trackMidi;
+
+        if (playing.load())
+            buildMidiFor (ti, startBeat, endBeat, numSamples, trackMidi);
+
+        if (ti == selectedTrack && ! keyboardMidi.isEmpty())
+            trackMidi.addEvents (keyboardMidi, 0, numSamples, 0);
+
+        if (panic && ! playing.load())
+            trackMidi.addEvent (juce::MidiMessage::allNotesOff (1), 0);
+
+        t.buffer.setSize (2, numSamples, false, false, true);
+        t.buffer.clear();
+        processor->processBlock (t.buffer, trackMidi);
+
+        for (auto& slot : t.inserts)
+        {
+            if (slot == nullptr || slot->plugin == nullptr || slot->bypass)
+                continue;
+
+            juce::MidiBuffer insertMidi;
+            slot->plugin->processBlock (t.buffer, insertMidi);
+        }
+
+        t.buffer.applyGain (t.gain.load());
+
+        const auto pan = juce::jlimit (-1.0f, 1.0f, t.pan.load());
+
+        if (std::abs (pan) > 0.001f)
+        {
+            t.buffer.applyGain (0, 0, numSamples, juce::jmin (1.0f, 1.0f - pan));
+            t.buffer.applyGain (1, 0, numSamples, juce::jmin (1.0f, 1.0f + pan));
+        }
+
+        for (int ch = 0; ch < mix.getNumChannels(); ++ch)
+            mix.addFrom (ch, 0, t.buffer, juce::jmin (ch, 1), 0, numSamples);
+
+        t.level = t.buffer.getRMSLevel (0, 0, numSamples);
+    }
+
+    const auto master = masterGain.load();
+
+    if (master < 0.999f)
+        mix.applyGain (master);
+}
+
+void Engine::buildMidiFor (int trackIndex, double startBeat, double endBeat, int numSamples,
+                           juce::MidiBuffer& out)
+{
+    juce::ignoreUnused (endBeat);
+
+    const double samplesPerBeat = 60.0 / juce::jmax (1.0, tempo.load())
+                                      * juce::jmax (1.0, currentSampleRate);
+
+    const juce::ScopedLock sl (noteLock);
+
+    for (auto& n : notes)
+    {
+        if (n.track != trackIndex)
+            continue;
+
+        const double onOffset = (n.start - startBeat) * samplesPerBeat;
+
+        if (onOffset >= 0.0 && onOffset < (double) numSamples)
+            out.addEvent (juce::MidiMessage::noteOn (1, n.pitch, n.velocity), (int) onOffset);
+
+        const double offOffset = (n.start + juce::jmax (0.05, n.length) - startBeat) * samplesPerBeat;
+
+        if (offOffset >= 0.0 && offOffset < (double) numSamples)
+            out.addEvent (juce::MidiMessage::noteOff (1, n.pitch), (int) offOffset);
+    }
+}
+
+void Engine::setNotes (const juce::var& list)
+{
+    std::vector<SeqNote> parsed;
+
+    if (auto* array = list.getArray())
+    {
+        for (auto& item : *array)
+        {
+            auto* object = item.getDynamicObject();
+
+            if (object == nullptr)
+                continue;
+
+            SeqNote n;
+            n.track = (int) object->getProperty ("track");
+            n.pitch = juce::jlimit (0, 127, (int) object->getProperty ("pitch"));
+            n.start = juce::jmax (0.0, (double) object->getProperty ("start"));
+            n.length = juce::jmax (0.05, (double) object->getProperty ("length"));
+            n.velocity = juce::jlimit (0.05f, 1.0f, (float) (double) object->getProperty ("velocity"));
+            parsed.push_back (n);
+        }
+    }
+
+    const juce::ScopedLock sl (noteLock);
+    notes = std::move (parsed);
+}
+
+juce::var Engine::getNotes() const
+{
+    juce::Array<juce::var> array;
+    const juce::ScopedLock sl (noteLock);
+
+    for (auto& n : notes)
+    {
+        auto* object = new juce::DynamicObject();
+        object->setProperty ("track", n.track);
+        object->setProperty ("pitch", n.pitch);
+        object->setProperty ("start", n.start);
+        object->setProperty ("length", n.length);
+        object->setProperty ("velocity", n.velocity);
+        array.add (juce::var (object));
+    }
+
+    return juce::var (array);
+}
+
+double Engine::lengthInBeats() const
+{
+    const juce::ScopedLock sl (noteLock);
+    double longest = 0.0;
+
+    for (auto& n : notes)
+        longest = juce::jmax (longest, n.start + n.length);
+
+    return longest;
+}
+
+void Engine::startRecording()
+{
+    recording = true;
+    playing = true;
+}
+
+void Engine::stopRecording()
+{
+    recording = false;
+    recordPitch = -1;
+}
+
+bool Engine::exportWav (const juce::File& target, juce::String& error)
+{
+    const double total = lengthInBeats();
+
+    if (total <= 0.0)
+    {
+        error = "Aucune note dans l'arrangement";
+        return false;
+    }
+
+    deviceManager.removeAudioCallback (this);
+
+    const auto savedPlayhead = playhead.load();
+    const bool wasPlaying = playing.exchange (true);
+    panicPending = true;
+
+    const double seconds = total * 60.0 / juce::jmax (1.0, tempo.load()) + 3.0;
+    const auto totalSamples = (juce::int64) (seconds * juce::jmax (1.0, currentSampleRate));
+    const int block = juce::jmax (64, currentBlockSize);
+
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::FileOutputStream> stream (target.createOutputStream());
+
+    if (stream == nullptr)
+    {
+        error = "Impossible d'ecrire le fichier";
+        deviceManager.addAudioCallback (this);
+        return false;
+    }
+
+    std::unique_ptr<juce::AudioFormatWriter> writer (
+        wav.createWriterFor (stream.get(), currentSampleRate, 2, 24, juce::StringPairArray(), 0));
+
+    if (writer == nullptr)
+    {
+        error = "Le format WAV a ete refuse";
+        deviceManager.addAudioCallback (this);
+        return false;
+    }
+
+    stream.release();
+
+    juce::AudioBuffer<float> mix (2, block);
+    playhead = 0;
+    bool ok = true;
+
+    for (juce::int64 pos = 0; pos < totalSamples; pos += block)
+    {
+        const int n = (int) juce::jmin ((juce::int64) block, totalSamples - pos);
+        renderBlock (mix, n);
+
+        if (n < block)
+            for (int ch = 0; ch < 2; ++ch)
+                juce::FloatVectorOperations::clear (mix.getWritePointer (ch) + n, block - n);
+
+        if (! writer->writeFromAudioSampleBuffer (mix, 0, n))
+        {
+            ok = false;
+            break;
+        }
+
+        playhead += n;
+    }
+
+    writer.reset();
+    playhead = savedPlayhead;
+    playing = wasPlaying;
+    deviceManager.addAudioCallback (this);
+
+    return ok;
+}
+
 void Engine::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& message)
 {
+    if (recording.load())
+    {
+        const double beat = getBeats();
+
+        if (message.isNoteOn())
+        {
+            recordPitch = message.getNoteNumber();
+            recordStart = beat;
+        }
+        else if (message.isNoteOff() && message.getNoteNumber() == recordPitch)
+        {
+            SeqNote n;
+            n.track = selectedTrack;
+            n.pitch = recordPitch;
+            n.start = recordStart;
+            n.length = juce::jmax (0.05, beat - recordStart);
+            n.velocity = 0.8f;
+
+            {
+                const juce::ScopedLock sl (noteLock);
+                notes.push_back (n);
+            }
+
+            recordPitch = -1;
+        }
+    }
+
     if (message.isNoteOn())
         keyboard.noteOn (message.getChannel(), message.getNoteNumber(), message.getFloatVelocity());
     else if (message.isNoteOff())
@@ -576,13 +802,45 @@ bool Engine::loadBankInstrument (int trackIndex, const juce::String& nkiPath, ju
     track.loadedBank = nkiPath;
     openPluginEditor (trackIndex);
 
-    juce::Timer::callAfterDelay (900, [this, nkiPath]
+    juce::Timer::callAfterDelay (1200, [this, nkiPath]
     {
-        postDropToPluginWindow (nkiPath);
+        dropBankWithRetries (nkiPath, 2);
     });
 
     message = "« " + file.getFileNameWithoutExtension() + " » envoyé à Kontakt sur " + track.name;
     return true;
+}
+
+void Engine::focusPluginWindow()
+{
+   #if JUCE_WINDOWS
+    if (pluginWindow == nullptr)
+        return;
+
+    if (auto* peer = pluginWindow->getPeer())
+    {
+        auto* window = static_cast<HWND> (peer->getNativeHandle());
+
+        if (window != nullptr)
+        {
+            BringWindowToTop (window);
+            SetForegroundWindow (window);
+            SetActiveWindow (window);
+        }
+    }
+   #endif
+}
+
+void Engine::dropBankWithRetries (const juce::String& path, int attemptsLeft)
+{
+    focusPluginWindow();
+    postDropToPluginWindow (path);
+
+    if (attemptsLeft > 1)
+        juce::Timer::callAfterDelay (900, [this, path, attemptsLeft]
+        {
+            dropBankWithRetries (path, attemptsLeft - 1);
+        });
 }
 
 void Engine::postDropToPluginWindow (const juce::String& path)
